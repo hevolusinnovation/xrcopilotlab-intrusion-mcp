@@ -37,6 +37,7 @@ body.page-mappa .view-mappa, body.page-dasistemare .view-dasistemare, body.page-
 .advice-done:disabled { opacity: .5; cursor: default; }
 .advice-sep { margin: 14px 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); border-top: 1px solid var(--line); padding-top: 10px; }
 .advice-check { font-size: 12px; margin-top: 6px; }
+.untrusted { margin: 6px 0; padding: 6px 10px; border-left: 3px dashed var(--muted); background: rgba(128,128,128,.08); font-size: 12px; }
 .advice-check.ok { color: var(--muted); } .advice-check.bad b { color: var(--high); }
 .stat.flagged { border-color: var(--critical); cursor: pointer; }
 .stat-flag { display: inline-block; margin-top: 5px; font: 700 10px system-ui, sans-serif; text-transform: uppercase; letter-spacing: .04em; padding: 1px 7px; border-radius: 10px; background: var(--critical); color: #fff; }
@@ -375,7 +376,14 @@ const UI = {
     details: "dettagli", nothing: "Niente da segnalare.",
     fromCheck: (id) => "dal controllo " + id, fromSoc: "inviato dal processo SOC", approvedBy: "approvato da",
     done: "✓ fatto", markDone: "segna fatto", verified: "✓ verificato: il controllo non lo segnala più",
-    notEffective: "⚠ segnato fatto, ma il controllo lo segnala ancora", adviceCount: (n) => `· approvati dall'analista · ${n}`,
+    notEffective: "⚠ segnato fatto, ma il controllo lo segnala ancora", adviceCount: (n) => `· proposte e consigli · ${n}`,
+    noExecutor: "Esecutore non installato: esegui i comandi a mano (install.sh --with remediation per averlo).",
+    riskLockout: "può chiudere fuori", riskLow: "rischio basso", reasonLabel: "Motivo di chi propone", proposedBy: "proposto da",
+    kindAction: "azione", kindAdvice: "consiglio", manualCmds: "Comandi da eseguire a mano",
+    st_proposed: "proposta", st_expired: "scaduta", st_rejected: "rifiutata", st_applying: "in corso",
+    st_awaiting: "in attesa di conferma", st_done: "fatta", st_failed: "fallita", st_rolledback: "annullata (ripristinata)",
+    st_undone: "annullata", st_received: "ricevuta", st_verified: "verificata", st_unverified: "non verificata",
+    confirmIn: (m, s) => `conferma entro ${m}:${String(s).padStart(2, "0")}, poi torna indietro da sola`, confirmExpired: "tempo scaduto: torna indietro da sola",
     updated: (t) => "aggiornato alle " + t, labData: "Dati di laboratorio · indirizzi di documentazione (RFC 5737), posizioni d'esempio",
     down: (e) => "il server non risponde (" + e + ")",
   },
@@ -427,7 +435,14 @@ const UI = {
     details: "details", nothing: "Nothing to report.",
     fromCheck: (id) => "from the check " + id, fromSoc: "sent by the SOC process", approvedBy: "approved by",
     done: "✓ done", markDone: "mark done", verified: "✓ verified: the check no longer reports it",
-    notEffective: "⚠ marked done, but the check still reports it", adviceCount: (n) => `· approved by the analyst · ${n}`,
+    notEffective: "⚠ marked done, but the check still reports it", adviceCount: (n) => `· proposals and advice · ${n}`,
+    noExecutor: "Executor not installed: run the commands by hand (install.sh --with remediation to get it).",
+    riskLockout: "may lock you out", riskLow: "low risk", reasonLabel: "Reason from the proposer", proposedBy: "proposed by",
+    kindAction: "action", kindAdvice: "advice", manualCmds: "Commands to run by hand",
+    st_proposed: "proposed", st_expired: "expired", st_rejected: "rejected", st_applying: "in progress",
+    st_awaiting: "awaiting confirmation", st_done: "done", st_failed: "failed", st_rolledback: "rolled back",
+    st_undone: "undone", st_received: "received", st_verified: "verified", st_unverified: "not verified",
+    confirmIn: (m, s) => `confirm within ${m}:${String(s).padStart(2, "0")}, then it reverts by itself`, confirmExpired: "time is up: it reverts by itself",
     updated: (t) => "updated at " + t, labData: "Lab data · documentation addresses (RFC 5737), example locations",
     down: (e) => "the server does not answer (" + e + ")",
   },
@@ -736,42 +751,66 @@ function drawFindings(p) {
   $("findings").innerHTML = items.length ? items.join("") : `<span class="muted">${t("nothing")}</span>`;
 }
 
-// What a SOC analyst approved and sent back (/api/advice). The page only SHOWS it — it is read-only (its /api proxy
-// allows GET only), it never applies the fix or marks anything: you run the command on the server. For each advice the
-// page checks whether the problem is still there (the check it came from): "ancora attivo" or "risolto". Every field is
-// text chosen upstream, so it is escaped here and never put into the page as HTML.
-function adviceCard(a) {
-  const ver = a.verification === "open" ? `<div class="advice-check bad"><b>${t("stillOpen")}</b>${a.evidence ? " · " + esc(a.evidence) : ""}</div>`
-    : a.verification === "fixed" ? `<div class="advice-check ok">${t("verified")}</div>` : "";
-  const from = a.findingId ? t("fromCheck", a.findingId) : t("fromSoc");
-  const archived = a.status === "done" ? ` · <span class="muted">${t("archived")}</span>` : "";
+// Proposals and advice (/api/fixes): what AI clients and the SOC propose, merged with what the host did about it. The
+// page only SHOWS it: it is read-only, a person approves over SSH (the decideCommand). Title, reason, recommendation and
+// command are text written by whoever proposed, so every field goes through esc() and never into the page as HTML.
+const STATUS_KEY = { "proposed": "st_proposed", "expired": "st_expired", "rejected": "st_rejected", "applying": "st_applying",
+  "awaiting-confirm": "st_awaiting", "done": "st_done", "failed": "st_failed", "rolled-back": "st_rolledback",
+  "undone": "st_undone", "received": "st_received" };
+const codeBlock = (c) => `<code>${esc(c)}</code><div class="advice-actions"><button type="button" class="conn-copy cmd-copy">${t("copyCmd")}</button></div>`;
+function countdownText(until) {
+  const ms = new Date(until) - Date.now();
+  if (!(ms > 0)) return t("confirmExpired");
+  const sec = Math.floor(ms / 1000);
+  return t("confirmIn", Math.floor(sec / 60), sec % 60);
+}
+function tickCountdowns() {
+  document.querySelectorAll("#advice .countdown").forEach(el => { el.textContent = countdownText(el.dataset.until); });
+}
+function fixCard(a) {
+  const stKey = STATUS_KEY[a.status];
+  let status = stKey ? t(stKey) : a.status;
+  if (a.status === "done" && a.kind === "action" && (a.verification === "verified" || a.verification === "unverified"))
+    status += " · " + t(a.verification === "verified" ? "st_verified" : "st_unverified");
+  const risk = a.risk === "lockout" ? ` <span class="sev sev-High">${t("riskLockout")}</span>`
+    : a.risk === "low" ? ` <span class="sev sev-Low">${t("riskLow")}</span>` : "";
+  const countdown = a.status === "awaiting-confirm" && a.rollbackAt
+    ? `<div class="advice-check bad"><b class="countdown" data-until="${esc(a.rollbackAt)}">${esc(countdownText(a.rollbackAt))}</b></div>` : "";
+  // SOC advice keeps its verification badges (still open / verified) and evidence.
+  const ver = a.kind === "advice" && a.verification === "open" ? `<div class="advice-check bad"><b>${t("stillOpen")}</b>${a.evidence ? " · " + esc(a.evidence) : ""}</div>`
+    : a.kind === "advice" && a.verification === "fixed" ? `<div class="advice-check ok">${t("verified")}</div>` : "";
+  const explanation = a.explanation ? `<p>${esc(a.explanation)}</p>` : "";
+  const reasonText = [a.reason, a.recommendation].filter(Boolean).map(esc).join("<br>");
+  const reason = reasonText ? `<blockquote class="untrusted"><span class="muted">${t("reasonLabel")}</span><br>${reasonText}</blockquote>` : "";
   // The command is read from the <code> element on copy, so no untrusted text goes into an attribute or handler.
-  const command = a.command
-    ? `<code>${esc(a.command)}</code><div class="advice-actions"><button type="button" class="conn-copy cmd-copy">${t("copyCmd")}</button></div>`
-    : "";
+  const manual = a.manualCommands && a.manualCommands.length
+    ? `<div class="muted">${t("manualCmds")}</div>${a.manualCommands.map(codeBlock).join("")}` : "";
+  const decide = a.decideCommand ? codeBlock(a.decideCommand) : "";
+  const cmd = a.kind === "advice" && a.command ? codeBlock(a.command) : "";
+  const detail = a.detail ? `<div class="muted">${esc(a.detail)}</div>` : "";
+  const from = a.findingId ? t("fromCheck", a.findingId) : t("fromSoc");
   return `<div class="finding ${esc(a.severity)}">
-      <b>${esc(a.title)} <span class="sev sev-${esc(a.severity)}">${esc(sev(a.severity))}</span></b>
-      <p>${esc(a.recommendation)}</p>
-      ${command}
-      ${ver}
-      <details><summary>${t("approvedBy")} ${esc(a.approvedBy)} · ${esc(ago(a.approvedAt))}${a.ip ? " · " + esc(a.ip) : ""}${archived}</summary>${esc(from)}</details>
+      <b>${esc(a.title)} <span class="sev sev-${esc(a.severity)}">${esc(sev(a.severity))}</span>${risk}</b>
+      <div class="muted">${esc(a.source)} · ${t(a.kind === "action" ? "kindAction" : "kindAdvice")} · <b>${esc(status)}</b> · ${esc(ago(a.statusAt))}</div>
+      ${explanation}${reason}${countdown}${detail}${manual}${decide}${cmd}${ver}
+      <details><summary>${t("proposedBy")} ${esc(a.proposedBy)} · ${esc(ago(a.proposedAt))}</summary>${esc(from)}</details>
     </div>`;
 }
-function drawAdvice(list) {
-  const all = list || [];
-  const rank = { open: 0, unknown: 1, fixed: 2 };
-  const sorted = [...all].sort((x, y) => (rank[x.verification] ?? 1) - (rank[y.verification] ?? 1));  // ciò che è ancora attivo sul server in alto
-  $("advice").innerHTML = sorted.map(adviceCard).join("");
+function drawAdvice(res) {
+  const all = (res && res.items) || [];
+  $("advice").innerHTML = (res && res.executorInstalled === false ? `<p class="muted">${t("noExecutor")}</p>` : "")
+    + all.map(fixCard).join("");   // the server already sends them newest first
   $("advice-box").hidden = !all.length;
   $("advice-empty").hidden = !!all.length;
   $("advice-count").textContent = t("adviceCount", all.length);
 }
+setInterval(tickCountdowns, 1000);
 
 // Copy an advice command, to run on the server. The page makes no other call from here: it is read-only.
 $("advice").addEventListener("click", async (e) => {
   const copy = e.target.closest(".cmd-copy");
   if (!copy) return;
-  const code = copy.closest(".finding").querySelector("code");
+  const code = copy.parentElement.previousElementSibling;   // the <code> right before this button (a card can hold several)
   if (code) { try { await navigator.clipboard.writeText(code.textContent); const o = copy.textContent; copy.textContent = t("copied"); setTimeout(() => copy.textContent = o, 1500); } catch { } }
 });
 
@@ -795,7 +834,7 @@ async function refresh() {
 
 async function refreshGuard() {
   try {
-    const [g, p, v, a] = await Promise.all([api("guardians"), api("posture"), api("vpn").catch(() => ({ installed: false })), api("advice?hours=168").catch(() => [])]);
+    const [g, p, v, a] = await Promise.all([api("guardians"), api("posture"), api("vpn").catch(() => ({ installed: false })), api("fixes").catch(() => ({ executorInstalled: true, items: [] }))]);
     Object.assign(last, { g, p, v, a });
     drawGuardians(g); drawFindings(p); drawVpn(v); drawAdvice(a);
   } catch { }
