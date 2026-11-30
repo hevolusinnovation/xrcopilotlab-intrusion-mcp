@@ -26,10 +26,13 @@ public sealed class FixToolsTests : IDisposable
 
     public void Dispose() { try { Directory.Delete(_dir, true); } catch { /* best effort */ } }
 
-    private (IntrusionTools Tools, AdviceStore Advice) Build(params string[] roles)
+    private (IntrusionTools Tools, AdviceStore Advice) Build(params string[] roles) => Build(0, roles);
+
+    private (IntrusionTools Tools, AdviceStore Advice) Build(int maxItems, params string[] roles)
     {
         var options = new RemediationOptions
         {
+            MaxItems = maxItems,
             ProposalsPath = Path.Combine(_dir, "proposals.json"),
             DecisionsPath = Path.Combine(_dir, "decisions.json"),
             ExecutorPath = Path.Combine(_dir, "xrc-remediate"),
@@ -123,6 +126,22 @@ public sealed class FixToolsTests : IDisposable
         tools.ProposeFix(FixKinds.Action, "enable-auto-updates", reason: "updates are off");
 
         Assert.Single(tools.FixesList(hours: hours).Items);
+    }
+
+    [Fact]
+    public void Expired_proposals_make_room_open_ones_do_not()
+    {
+        var (tools, _) = Build(1, KeyRoles.Propose);
+        tools.ProposeFix(FixKinds.Advice, title: "uno", recommendation: "fai a mano");
+
+        // Still open: the cap is reached, the new proposal is refused with a clear error.
+        var ex = Assert.Throws<McpException>(() => tools.ProposeFix(FixKinds.Advice, title: "due", recommendation: "fai a mano"));
+        Assert.Contains("too many open proposals", ex.Message);
+
+        // Past its 7 days with no decision it is expired, so it can go.
+        _clock.Now = _clock.Now.AddDays(7.5);
+        tools.ProposeFix(FixKinds.Advice, title: "tre", recommendation: "fai a mano");
+        Assert.Equal("tre", Assert.Single(tools.FixesList().Items).Title);
     }
 
     private sealed class FakeClock(DateTimeOffset now) : TimeProvider

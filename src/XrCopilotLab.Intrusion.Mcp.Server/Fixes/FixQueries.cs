@@ -37,7 +37,7 @@ public sealed class FixQueries(ProposalStore proposals, RemediationOptions optio
         if (!user.HasClaim(KeyClaims.Role, KeyRoles.Propose))
             throw new UnauthorizedAccessException("this key can only read: ask for a key with the propose role");
         var agent = user.FindFirst(KeyClaims.AgentId)?.Value ?? "unknown";
-        var (item, created) = proposals.Propose(request, $"{channel}:{agent}", agent, now, ClosedIds());
+        var (item, created) = proposals.Propose(request, $"{channel}:{agent}", agent, now, ClosedIds(now));
         var view = Merge(now, [item], []).Items.Single();
         return (view, created);
     }
@@ -58,10 +58,15 @@ public sealed class FixQueries(ProposalStore proposals, RemediationOptions optio
         }
     }
 
-    private HashSet<string> ClosedIds()
+    /// <summary>The ids nothing more can happen to: closed by a decision, or expired (no decision, older than 7 days).</summary>
+    private HashSet<string> ClosedIds(DateTimeOffset now)
     {
         var all = Decisions();
-        return all.Select(d => d.Id).Distinct()
+        var closed = all.Select(d => d.Id).Distinct()
             .Where(id => DecisionLog.Latest(all, id) is { } d && FixStatus.IsClosed(d.Status)).ToHashSet();
+        var decided = all.Select(d => d.Id).ToHashSet();
+        foreach (var p in proposals.List(now, null))
+            if (!decided.Contains(p.Id) && now - p.ProposedAt > ProposalLimits.Expiry) closed.Add(p.Id);
+        return closed;
     }
 }

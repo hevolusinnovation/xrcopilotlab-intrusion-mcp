@@ -76,7 +76,7 @@ public sealed class ProposalStore
             var items = JsonSerializer.Deserialize<List<Proposal>>(text, Json);
             if (items is not null) _ledger.LoadFrom(items);
         }
-        catch (JsonException ex)
+        catch (Exception ex)
         {
             var aside = $"{Path}.bad-{DateTime.UtcNow:yyyyMMddHHmmss}";
             try
