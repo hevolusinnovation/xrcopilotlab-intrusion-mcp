@@ -39,7 +39,8 @@ public sealed class ApiKeyAuthenticationHandler(
             claims =
             [
                 new Claim(ClaimTypes.NameIdentifier, read.Id), new Claim(KeyClaims.AgentId, read.Id),
-                new Claim(KeyClaims.Tenant, read.Tenant), new Claim(KeyClaims.Role, KeyRoles.Query),
+                new Claim(KeyClaims.Tenant, read.Tenant),
+                .. read.EffectiveRoles().Select(r => new Claim(KeyClaims.Role, r)),
             ];
         }
         else if (collector.CurrentValue.ActiveHosts().FirstOrDefault(h => Same(h.IngestKeyHash, hash)) is { } host)
@@ -86,10 +87,15 @@ public static class KeyRoles
 {
     public const string Query = "query";
     public const string Ingest = "ingest";
+    public const string Propose = "propose";
+
+    /// <summary>Roles a read key may carry. There is deliberately no approve role: approval is a person over SSH.</summary>
+    public static readonly IReadOnlySet<string> ReadKeyRoles = new HashSet<string> { Query, Propose };
 }
 
 public static class KeyPolicies
 {
     public const string Query = "query";
+    public const string Propose = "propose";
     public const string Ingest = "ingest";
 }

@@ -1,0 +1,23 @@
+using Xunit;
+using XrCopilotLab.Intrusion.Mcp.Server.Authentication;
+
+namespace XrCopilotLab.Intrusion.Mcp.Core.Tests;
+
+public class KeyRoleTests
+{
+    [Fact]
+    public void Roles_missing_means_query_only() =>
+        Assert.Equal(["query"], new ApiKeyEntry().EffectiveRoles());
+
+    [Fact]
+    public void Propose_implies_query() =>
+        Assert.Equal(["query", "propose"], new ApiKeyEntry { Roles = ["propose"] }.EffectiveRoles());
+
+    [Fact]
+    public void Unknown_role_is_refused_at_start()
+    {
+        var options = new ApiKeyOptions { Keys = [new ApiKeyEntry { Id = "k", Hash = "h", Roles = ["approve"] }] };
+        var ex = Assert.Throws<InvalidOperationException>(options.Validate);
+        Assert.Contains("approve", ex.Message);
+    }
+}

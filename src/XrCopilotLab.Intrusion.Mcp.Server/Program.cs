@@ -55,6 +55,7 @@ builder.Services.AddSingleton(connection);
 
 // Two kinds of key: XRCopilotLab reads (role query, one tenant), an agent writes (role ingest, one host).
 builder.Services.AddOptions<ApiKeyOptions>().Bind(builder.Configuration.GetSection(ApiKeyOptions.SectionName));
+(builder.Configuration.GetSection(ApiKeyOptions.SectionName).Get<ApiKeyOptions>() ?? new ApiKeyOptions()).Validate();
 builder.Services.AddOptions<CollectorOptions>().Bind(builder.Configuration.GetSection(CollectorOptions.SectionName));
 builder.Services
     .AddAuthentication(ApiKeyAuthenticationHandler.SchemeName)
@@ -62,6 +63,7 @@ builder.Services
 builder.Services.AddAuthorization(o =>
 {
     o.AddPolicy(KeyPolicies.Query, p => p.AddAuthenticationSchemes(ApiKeyAuthenticationHandler.SchemeName).RequireClaim(KeyClaims.Role, KeyRoles.Query));
+    o.AddPolicy(KeyPolicies.Propose, p => p.AddAuthenticationSchemes(ApiKeyAuthenticationHandler.SchemeName).RequireClaim(KeyClaims.Role, KeyRoles.Propose));
     o.AddPolicy(KeyPolicies.Ingest, p => p.AddAuthenticationSchemes(ApiKeyAuthenticationHandler.SchemeName).RequireClaim(KeyClaims.Role, KeyRoles.Ingest));
     o.DefaultPolicy = o.GetPolicy(KeyPolicies.Query)!;
 });
