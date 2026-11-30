@@ -179,12 +179,12 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
 <!-- Da sistemare: la posta dei consigli approvati dal SOC (mostrati, mai applicati) -->
 <section class="view view-dasistemare">
   <div class="page-pad">
-    <p class="advice-intro" data-i18n="adviceIntro">Consigli approvati dal SOC. Esegui il comando indicato sul server; la pagina controlla solo se il problema è ancora presente. Non banna, non blocca, non applica niente da sola.</p>
+    <p class="advice-intro" data-i18n="adviceIntro">Proposte dei client MCP e consigli del SOC. Le decide una persona sul server con sudo xrc-remediate: la pagina le mostra soltanto, non applica niente da sola.</p>
     <div id="advice-box" hidden>
       <h2><span data-i18n="toFix">Da sistemare</span> <span class="muted" id="advice-count" style="text-transform:none;letter-spacing:0"></span></h2>
       <div class="findings" id="advice"></div>
     </div>
-    <p class="muted" id="advice-empty" hidden data-i18n="adviceEmpty">Nessun consiglio dal SOC.</p>
+    <p class="muted" id="advice-empty" hidden data-i18n="adviceEmpty">Nessuna proposta o consiglio.</p>
   </div>
 </section>
 
@@ -334,8 +334,8 @@ const UI = {
     toFix: "Da sistemare", reach: "Come ti raggiunge XRCopilotLab", guardians: "Guardiani", vpn: "VPN · chi è collegato",
     improve: "Cosa migliorare", last7: "· ultimi 7 giorni",
     tabMap: "Mappa", tabFix: "Da sistemare", tabStatus: "Stato server",
-    adviceIntro: "Consigli approvati dal SOC. Esegui il comando indicato sul server; la pagina controlla solo se il problema è ancora presente. Non banna, non blocca, non applica niente da sola.",
-    adviceEmpty: "Nessun consiglio dal SOC.", copyCmd: "Copia comando",
+    adviceIntro: "Proposte dei client MCP e consigli del SOC. Le decide una persona sul server con sudo xrc-remediate: la pagina le mostra soltanto, non applica niente da sola.",
+    adviceEmpty: "Nessuna proposta o consiglio.", copyCmd: "Copia comando",
     stillOpen: "⚠ ancora attivo sul server", archived: "archiviato",
     flagCompromised: "compromesso", flagLogin: "accesso riuscito", flagAi: "inganno AI",
     readOnly: "Questa pagina legge soltanto: non banna, non blocca e non cambia niente sul server. I comandi suggeriti vanno eseguiti da chi amministra il server. I consigli in «Da sistemare» sono quelli che un analista ha approvato nel processo SOC e inviati qui: il server li mostra soltanto, non li applica.",
@@ -393,8 +393,8 @@ const UI = {
     toFix: "To fix", reach: "How XRCopilotLab reaches you", guardians: "Guardians", vpn: "VPN · who is connected",
     improve: "What to improve", last7: "· last 7 days",
     tabMap: "Map", tabFix: "To fix", tabStatus: "Host status",
-    adviceIntro: "Advice a SOC analyst approved. Run the command shown on the server; the page only checks whether the problem is still there. It bans nothing, blocks nothing, applies nothing by itself.",
-    adviceEmpty: "No advice from the SOC.", copyCmd: "Copy command",
+    adviceIntro: "Proposals from MCP clients and advice from the SOC. A person decides them on the server with sudo xrc-remediate: the page only shows them, it applies nothing by itself.",
+    adviceEmpty: "No proposals or advice.", copyCmd: "Copy command",
     stillOpen: "⚠ still active on the host", archived: "archived",
     flagCompromised: "compromised", flagLogin: "login succeeded", flagAi: "AI trick",
     readOnly: "This page only reads: it does not ban, block or change anything on the host. The suggested commands are for whoever runs the host. The advice under «To fix» is what an analyst approved in the SOC process and sent here: the host only shows it, it never applies it.",
@@ -832,11 +832,18 @@ async function refresh() {
   }
 }
 
+// Proposals and advice (/api/fixes) live in the protected tab only: asked while that tab is open, never from Mappa
+// or the wall mode (?view=map), so the public view makes no such request.
+async function refreshFixes() {
+  if (!document.body.classList.contains("page-dasistemare") || document.body.classList.contains("map-only")) return;
+  try { last.a = await api("fixes"); drawAdvice(last.a); } catch { }
+}
+
 async function refreshGuard() {
   try {
-    const [g, p, v, a] = await Promise.all([api("guardians"), api("posture"), api("vpn").catch(() => ({ installed: false })), api("fixes").catch(() => ({ executorInstalled: true, items: [] }))]);
-    Object.assign(last, { g, p, v, a });
-    drawGuardians(g); drawFindings(p); drawVpn(v); drawAdvice(a);
+    const [g, p, v] = await Promise.all([api("guardians"), api("posture"), api("vpn").catch(() => ({ installed: false }))]);
+    Object.assign(last, { g, p, v });
+    drawGuardians(g); drawFindings(p); drawVpn(v);
   } catch { }
 }
 
@@ -853,7 +860,8 @@ document.querySelectorAll("#langtog button").forEach(b => b.addEventListener("cl
   try { localStorage.setItem("lang", lang); } catch { }
   applyLang();
   refresh();
-  if (last.g) { drawGuardians(last.g); drawFindings(last.p); drawVpn(last.v); drawAdvice(last.a); }
+  if (last.g) { drawGuardians(last.g); drawFindings(last.p); drawVpn(last.v); }
+  if (last.a) drawAdvice(last.a);
   refreshConnection();
 }));
 applyLang();
@@ -868,6 +876,7 @@ function setView(v) {
   document.body.classList.add("page-" + v);
   document.querySelectorAll(".tab").forEach(b => b.classList.toggle("on", b.dataset.view === v));
   if (v === "mappa") setTimeout(() => map.invalidateSize(), 0);   // la mappa, costruita mentre era nascosta, va ridimensionata
+  if (v === "dasistemare") refreshFixes();
   if (location.hash.slice(1) !== v) { try { history.replaceState(null, "", "#" + v); } catch { } }
 }
 document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => setView(b.dataset.view)));
@@ -879,6 +888,7 @@ refreshGuard().then(refresh);
 refreshConnection();
 setInterval(refresh, 5000);
 setInterval(refreshGuard, 30000);
+setInterval(refreshFixes, 30000);
 setInterval(refreshConnection, 2500);
 </script>
 </body>
