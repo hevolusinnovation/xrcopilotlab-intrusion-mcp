@@ -1,0 +1,29 @@
+using System.Text.RegularExpressions;
+using XrCopilotLab.Intrusion.Mcp.Core.Advice;
+
+namespace XrCopilotLab.Intrusion.Mcp.Core.Fixes;
+
+/// <summary>What a client sends to propose a fix. Every field is untrusted text.</summary>
+public sealed record ProposalRequest(string? Kind, string? ActionId, string? FindingId, string? Severity,
+    string? Title, string? Reason, string? Recommendation, string? Command);
+
+/// <summary>A proposed fix waiting for a person to approve it (the executor reads this file).</summary>
+public sealed record Proposal(string Id, string Kind, string? ActionId, string? FindingId, string Severity,
+    string Title, string? Reason, string? Recommendation, string? Command, string Source, string ProposedBy,
+    DateTimeOffset ProposedAt);
+
+public static class FixKinds
+{
+    public const string Action = "action";
+    public const string Advice = "advice";
+}
+
+public static class ProposalLimits
+{
+    public static readonly TimeSpan Expiry = TimeSpan.FromDays(7);
+    public const int DefaultMaxItems = 500;
+    public static readonly Regex IdPattern = new("^fix-[0-9a-f]{12}$", RegexOptions.Compiled);
+    public const int MaxReason = 2000;
+}
+
+public sealed class ProposalValidationException(string message) : Exception(message);
