@@ -22,7 +22,8 @@ public static class ProposalLimits
 {
     public static readonly TimeSpan Expiry = TimeSpan.FromDays(7);
     public const int DefaultMaxItems = 500;
-    public static readonly Regex IdPattern = new("^fix-[0-9a-f]{12}$", RegexOptions.Compiled);
+    // \A and \z, not ^ and $: '$' also matches before a final newline. The id ends up in a systemd unit name and a path.
+    public static readonly Regex IdPattern = new(@"\Afix-[0-9a-f]{12}\z", RegexOptions.Compiled);
     public const int MaxReason = 2000;
 }
 

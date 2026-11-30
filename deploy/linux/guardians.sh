@@ -1,10 +1,10 @@
-# The security packages ("guardians") the toolkit reads, installed on request: install.sh --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,audit
+# The security packages ("guardians") the toolkit reads, installed on request: install.sh --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,audit,remediation
 # Sourced by install.sh, as root. Every function is idempotent: a package already there is configured, not reinstalled,
 # and a configuration this script did not write is left alone. Everything runs in detection mode: nothing here blocks
 # traffic that fail2ban would not already block. UFW is never switched on: a firewall turned on by a script can lock
 # everyone out of SSH.
 
-GUARDIANS_SUPPORTED="fail2ban crowdsec suricata falco modsecurity wireguard audit"
+GUARDIANS_SUPPORTED="fail2ban crowdsec suricata falco modsecurity wireguard audit remediation"
 SERVICE_DROPIN_DIR=/etc/systemd/system/xrcopilotlab-intrusion-mcp.service.d
 
 installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
@@ -563,6 +563,18 @@ UNIT
   echo "audit: installed. The first run takes the baseline (the host as it is now); later changes are shown until you accept them: xrc-audit status, xrc-audit accept"
 }
 
+# The approved fixes: xrc-remediate, the only way a proposed fix reaches the host. A person runs it; nothing starts by
+# itself. No unit and no timer are installed: each decision runs in a transient sandboxed unit, and the 10-minute
+# rollback timers of the fixes that can lock someone out are transient too.
+guardian_remediation() {
+  local user=xrcopilot-intrusion
+  id -u "$user" >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin "$user"
+  install -m 0755 "$HERE/xrc-remediate" /usr/local/sbin/xrc-remediate
+  # Setgid: decisions.json takes the directory's group, the one the toolkit's service reads it with.
+  install -d -m 2750 -o root -g "$user" /var/lib/xrcopilotlab-remediation
+  echo "remediation: installed. Proposed fixes wait for you: xrc-remediate status, then xrc-remediate approve <id> or reject <id>"
+}
+
 # The start of whatever was configured; called by install.sh once systemd is up (not with --no-start).
 guardians_start() {
   local g
@@ -593,6 +605,7 @@ guardians_start() {
         systemctl start xrcopilotlab-audit.timer
         # Now, not in 15 minutes: the first run is the baseline, a later one shows at once what this install changed.
         systemctl start xrcopilotlab-audit.service || echo "audit: the first run failed: journalctl -u xrcopilotlab-audit" >&2 ;;
+      remediation) ;; # nothing runs by itself: a person starts xrc-remediate
       *) ;;
     esac
   done

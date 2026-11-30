@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# xrc-remediate: the approved fixes, installed by install.sh --with remediation. Agents and SOC analysts propose fixes
+# (the toolkit only stores them); a person on this host reads each one here and decides. Only fixes from the compiled
+# catalogue are applied, by fixed code: the text that came with a proposal is shown, never run.
+#
+#   xrc-remediate status          every proposal: what the catalogue says it does and risks, then why it was proposed
+#   xrc-remediate show <id>       one proposal
+#   xrc-remediate catalog         every fix the executor knows
+#   xrc-remediate approve <id>    apply it (asks first). A fix that can lock you out stays on trial for 10 minutes:
+#                                 confirm it from a NEW SSH session, or everything goes back by itself
+#   xrc-remediate confirm <id>    keep a fix on trial
+#   xrc-remediate undo <id>       go back on an applied fix (asks first)
+#   xrc-remediate reject <id>     say no to a proposal
+#   xrc-remediate done <id>       a free recommendation was followed by hand
+#
+# Run as root. Every change runs in a sandboxed transient systemd unit (no network, only the files the fixes touch are
+# writable), so a dropped SSH session cannot stop it half-way.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 027
+
+if [[ $EUID -ne 0 ]]; then exec sudo -- "$0" "$@"; fi
+
+BIN=/opt/xrcopilotlab-intrusion-mcp/XrCopilotLab.Intrusion.Mcp.Server
+# The same sandbox as the rollback timers (RemediateCommand.SandboxProperties).
+SANDBOX=(
+  -p PrivateNetwork=yes -p ProtectSystem=strict -p ProtectHome=read-only -p NoNewPrivileges=yes -p PrivateTmp=yes
+  -p "ReadWritePaths=/var/lib/xrcopilotlab-remediation -/etc/ssh/sshd_config.d -/etc/nginx -/etc/modsecurity/xrcopilotlab -/etc/apt/apt.conf.d"
+  -p Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+)
+
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+# A decision, inside the sandbox; its exit status is the executor's.
+decide() {
+  systemd-run --wait --pipe --collect --quiet "${SANDBOX[@]}" \
+    "$BIN" remediate "$1" "$2" --by "${SUDO_USER:-root} via xrc-remediate"
+}
+
+verb="${1:-status}"
+case "$verb" in
+  status|catalog) [[ $# -le 1 ]] || usage; exec "$BIN" remediate "$verb" ;;
+  show) [[ $# -eq 2 ]] || usage; exec "$BIN" remediate show "$2" ;;
+  approve|undo)
+    [[ $# -eq 2 ]] || usage
+    id="$2"
+    "$BIN" remediate show "$id"
+    read -r -p "Procedo? [s/N] " answer
+    [[ "$answer" =~ ^[sS]$ ]] || { echo "Nulla è stato cambiato."; exit 1; }
+    decide "$verb" "$id"
+    # The first line of show is the executor's own text, never the proposal's.
+    shown=$("$BIN" remediate show "$id" || true)
+    if [[ "$verb" == approve && "${shown%%$'\n'*}" == "Stato: awaiting-confirm" ]]; then
+      echo "Apri una NUOVA sessione SSH e lancia: sudo xrc-remediate confirm $id. Se non ci riesci, fra 10 minuti torna tutto com'era."
+    fi ;;
+  reject|done|confirm|rollback-due)
+    [[ $# -eq 2 ]] || usage
+    decide "$verb" "$2" ;;
+  *) usage ;;
+esac

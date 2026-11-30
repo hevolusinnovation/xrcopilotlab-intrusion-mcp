@@ -10,9 +10,15 @@ public sealed class FakeHostSystem : IHostSystem
     /// <summary>Result per "program arg1 arg2"; unknown commands succeed with no output.</summary>
     public Dictionary<string, CommandResult> Commands { get; } = new(StringComparer.Ordinal);
     public List<string> Ran { get; } = [];
+    /// <summary>Every write and every command, in order ("write path", "run program args").</summary>
+    public List<string> Events { get; } = [];
 
     public string? ReadFile(string path) => Files.GetValueOrDefault(path);
-    public void WriteFile(string path, string content) => Files[path] = content;
+    public void WriteFile(string path, string content)
+    {
+        Events.Add("write " + path);
+        Files[path] = content;
+    }
     public bool DeleteFile(string path) => Files.Remove(path);
     public bool Exists(string path) => Files.ContainsKey(path) || Directories.Contains(path);
     public void CreateDirectory(string path) => Directories.Add(path);
@@ -24,6 +30,7 @@ public sealed class FakeHostSystem : IHostSystem
     {
         var line = string.Join(' ', [program, .. args]);
         Ran.Add(line);
+        Events.Add("run " + line);
         return Commands.GetValueOrDefault(line) ?? new CommandResult(0, "");
     }
 }

@@ -104,6 +104,14 @@ public class ProposalTests
         Assert.Equal(200, ids.Distinct().Count());
     }
 
+    [Theory]
+    [InlineData("fix-0123456789ab\n")]
+    [InlineData("\nfix-0123456789ab")]
+    [InlineData("fix-0123456789AB")]
+    [InlineData("fix-0123456789a")]
+    public void Id_pattern_rejects_anything_but_the_exact_form(string id) =>
+        Assert.DoesNotMatch(ProposalLimits.IdPattern, id);
+
     [Fact]
     public void List_is_newest_first_and_trimmed()
     {
