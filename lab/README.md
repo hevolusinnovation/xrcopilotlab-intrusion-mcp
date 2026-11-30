@@ -171,6 +171,13 @@ the timer `xrc-remediate-rollback-<id>` removes its drop-in, reloads sshd, and `
 `rolled-back`; `sshd -T` shows the value from before (in the lab `permitrootlogin no` anyway, from `lab.conf`: the drop-in
 is what comes and goes).
 
+**4. A reboot during the trial.** The rollback timer is transient: approve a lockout fix, do not confirm, and restart
+lab-01 (`docker restart intrusion-lab-server`). At boot `xrcopilotlab-remediation-boot.service` runs
+`xrc-remediate rollback-overdue`: a fix still inside its 10 minutes gets its timer again (`systemctl list-timers
+'xrc-remediate-rollback-*'`), one past them is put back at once (`rolled-back`). Its output:
+`docker exec intrusion-lab-server journalctl -u xrcopilotlab-remediation-boot`. (Covered by the unit tests; not yet
+run end to end in the lab.)
+
 **Back to the lab's weak spot:** `docker exec -it intrusion-lab-server xrc-remediate undo <id of the password fix>`
 puts passwords back, so the SSH scenarios work again. Rebuilding lab-01 does the same: the executor's decisions and the
 drop-ins are not kept, only the proposals (volume `lab-state`), which then show as open again.

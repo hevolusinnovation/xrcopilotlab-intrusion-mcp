@@ -321,7 +321,7 @@ flowchart TB
       FIX[Proposed fixes<br/>stored and shown, never applied here<br/>status from the executor's decisions]
       API[REST /api · MCP /mcp · monitoring page<br/>X-API-Key, roles query and propose]
     end
-    REM[Executor, opt-in: xrc-remediate<br/>root, started by a person over SSH<br/>catalogue fixes only, sandbox, no network<br/>check · apply · verify · roll back<br/>10-minute rollback timer for lockout fixes]
+    REM[Executor, opt-in: xrc-remediate<br/>root, started by a person over SSH<br/>catalogue fixes only, sandbox, no network<br/>check · apply · verify · roll back<br/>10-minute rollback timer for lockout fixes<br/>boot unit: puts back what a reboot left on trial]
   end
   XRC[XRCopilotLab agent]
   MCPC[Claude Desktop or another MCP client<br/>key with the propose role]
@@ -345,7 +345,7 @@ flowchart TB
   XRC -->|POST /api/advice<br/>after a person's yes| ADV
   MCPC -->|intrusion_propose_fix<br/>POST /api/fixes| API
   API --> FIX
-  FIX -->|proposals.json, read only| REM
+  FIX -->|proposals.json, read only<br/>approve · reject · done only| REM
   SSHADM -->|sudo xrc-remediate<br/>approve · reject · confirm · undo| REM
   REM -->|drop-in, sshd -t, reload| SSHD
   REM -->|nginx -t, reload| NGINX
@@ -538,6 +538,7 @@ flowchart LR
   ADM[A person on the server<br/>over SSH] -->|"sudo xrc-remediate status<br/>approve · reject · confirm · undo"| X[Executor, root<br/>catalogue fixes only<br/>sandbox, no network]
   X -->|"check · apply · verify<br/>roll back"| H[sshd · nginx · ModSecurity · apt]
   X -->|decisions.json| T
+  BOOT[At boot<br/>xrcopilotlab-remediation-boot] -->|rollback-overdue| X
 ```
 
 Why it is built this way:
@@ -548,7 +549,11 @@ Why it is built this way:
 - **Two owners, two files.** The web service (no privileges, read-only system) writes only the proposals, in its
   state folder (`/var/lib/xrcopilotlab-intrusion-mcp/proposals.json`). Only the root executor writes the decisions and
   their outcome (`/var/lib/xrcopilotlab-remediation/decisions.json`, readable by the toolkit's group). A proposal the web
-  service calls "approved" would count for nothing: the executor's file is the only truth.
+  service calls "approved" would count for nothing: the executor's file is the only truth. Each decision records the
+  catalogue action it applied, so confirm, undo and the rollbacks read it from the executor's own file, never from
+  the proposals: a missing, damaged or changed `proposals.json` cannot disarm or redirect the safety net. The web
+  service never drops an open proposal to make room (500 at most): when they are all open it refuses new ones, and a
+  damaged `proposals.json` is moved aside as `proposals.json.bad-<time>`, never overwritten.
 - **Received text is never run.** The executor takes the action from the catalogue compiled into the program, by its
   id, and checks the proposal id (`fix-` and 12 hex digits) before using it. A proposal's title, reason or command are
   shown, marked as outside text, and never executed: every step is C# code or a fixed program with fixed arguments
@@ -568,7 +573,7 @@ recommendation (text and an optional command) that a person follows by hand.
 | `ssh-disable-root-login` | `ssh-root-login` | lockout | A drop-in of its own, `/etc/ssh/sshd_config.d/05-xrc-ssh-disable-root-login.conf` (`PermitRootLogin no`), `sshd -t`, reload; checked with `sshd -T` / removes the drop-in and reloads. The main `sshd_config` is never edited |
 | `ssh-disable-password-auth` | `ssh-password-auth` | lockout | The same with `PasswordAuthentication no`. **Before** it starts, it wants proof that a member of the `sudo` group (or root, if root may log in with a key) has a usable key in `authorized_keys`, and refuses when it cannot tell (`Match` blocks, `AllowUsers`, keys from a command, PAM still asking for passwords) |
 | `nginx-modern-tls` | `tls-old-protocols` | lockout | `ssl_protocols TLSv1.2 TLSv1.3;` at `http` level in `/etc/nginx/nginx.conf`, `nginx -t`, reload; checked with `nginx -T` (a site that sets old protocols itself fails the check: the change goes back and that file is left to a person) / puts the copy back |
-| `waf-enable-blocking` | `waf-detection-only` | lockout | `SecRuleEngine On` instead of `DetectionOnly` in `/etc/modsecurity/xrcopilotlab/main.conf`, `nginx -t`, reload. The toolkit's own API stays outside the WAF / `DetectionOnly` again |
+| `waf-enable-blocking` | `waf-detection-only` | lockout | `SecRuleEngine On` instead of `DetectionOnly` in `/etc/modsecurity/xrcopilotlab/main.conf`, `nginx -t`, reload. **Before** it starts, `nginx -T` must show that nginx loads that file and that every block proxying to the toolkit's API (`127.0.0.1:8470`) has `modsecurity off;` (the monitoring page's site has it); otherwise it refuses and says how to add it / `DetectionOnly` again |
 
 Left out on purpose: anything on UFW or iptables, Docker, user accounts and their SSH keys, and anything that installs
 a package (the executor has no network). `xrc-remediate catalog`, `intrusion_fix_catalog` and
@@ -588,17 +593,19 @@ stateDiagram-v2
   applying --> done: low risk, applied and verified
   applying --> awaiting: lockout risk, applied and verified
   applying --> failed: apply or verify failed, put back at once
-  awaiting --> done: xrc-remediate confirm, from a NEW SSH session
-  awaiting --> rolledback: 10 minutes, no confirm
+  awaiting --> done: xrc-remediate confirm, after checking access
+  awaiting --> rolledback: 10 minutes, no confirm (or a reboot past the 10 minutes)
   done --> undone: xrc-remediate undo
 ```
 
 A precheck that fails (no usable SSH key, `unattended-upgrades` not installed, a configuration the action cannot
 read safely) changes nothing and records nothing: the proposal stays `proposed`, and the message says why.
 
-A free recommendation (`kind: advice`, and the advice sent by the SOC with `POST /api/advice`) goes from `proposed`
-(`received`) to `done` when the person says so: `xrc-remediate done <id>`. Its `verification` (`open`, `fixed`,
-`unknown`) is read from the host, as for the advice.
+A free recommendation proposed here (`kind: advice`) goes from `proposed` to `done` when the person says so:
+`xrc-remediate done <id>`. The advice sent by the SOC with `POST /api/advice` is listed with the fixes (status
+`received`) but is not one of the executor's proposals: `xrc-remediate status` does not show it and `done` does not
+take its id; the SOC process closes it with `POST /api/advice/{id}/done`, as before. For both, the `verification`
+(`open`, `fixed`, `unknown`) is read from the host.
 
 **On the server**, as root (the script asks for `sudo` by itself):
 
@@ -606,12 +613,14 @@ A free recommendation (`kind: advice`, and the advice sent by the SOC with `POST
 sudo xrc-remediate status          # every proposal: first what the catalogue says it does and risks, then the reason
                                    #   the proposer gave, marked as outside text
 sudo xrc-remediate show fix-1a2b3c4d5e6f      # one proposal, with the equivalent manual commands
-sudo xrc-remediate approve fix-1a2b3c4d5e6f   # asks "Procedo? [s/N]", then check, apply, verify
-sudo xrc-remediate confirm fix-1a2b3c4d5e6f   # lockout fixes: from a NEW SSH session, within 10 minutes
+sudo xrc-remediate approve fix-1a2b3c4d5e6f   # asks "Procedo? [s/N]", then check, apply, verify; refused if the
+                                              #   proposal changed after it was shown
+sudo xrc-remediate confirm fix-1a2b3c4d5e6f   # lockout fixes, within 10 minutes, once access is checked (see below)
 sudo xrc-remediate reject fix-1a2b3c4d5e6f    # no
 sudo xrc-remediate undo fix-1a2b3c4d5e6f      # go back on an applied fix, on purpose (asks first)
 sudo xrc-remediate done fix-1a2b3c4d5e6f      # a free recommendation was followed by hand
 sudo xrc-remediate catalog                    # every action the executor knows
+sudo xrc-remediate rollback-overdue           # what the boot unit runs: put back the fixes a reboot left on trial
 ```
 
 **The 10-minute rule.** A `lockout` fix can cut you off: a key that does not work after all, a site that no longer
@@ -622,22 +631,29 @@ answers. So, for those fixes, `approve`:
 2. applies the change, tests it (`sshd -t`, `nginx -t`), reloads the service and **verifies the configuration the
    service really uses** (`sshd -T`, `nginx -T`, the WAF's file), plus that the service is active. A failed check puts
    everything back at once (`failed`);
-3. prints: *"Apri una NUOVA sessione SSH e lancia `xrc-remediate confirm <id>`. Se non ci riesci, fra 10 minuti torna
-   tutto com'era."*
+3. prints how to prove you were not locked out, then *"Se non ci riesci, fra 10 minuti torna tutto com'era."* For the
+   SSH fixes: *"Apri una NUOVA sessione SSH (non questa) e lancia `sudo xrc-remediate confirm <id>`"*. For the nginx and
+   WAF fixes: *"Apri il sito e la pagina di monitoraggio da un browser e controlla che rispondano, poi lancia
+   `sudo xrc-remediate confirm <id>` (anche dalla sessione attuale)"*.
 
-Confirm from a **new** SSH session, not the one you approved from: an open session survives an SSH change, a new login
-proves you can still get in. If nobody confirms within 10 minutes, the timer puts the previous files back, reloads the
-service and records `rolled-back`. After every decision the host audit (when installed) runs again, so posture and page
-catch up soon after.
+For an SSH fix, confirm from a **new** SSH session, not the one you approved from: an open session survives an SSH
+change, a new login proves you can still get in. If nobody confirms within 10 minutes, the timer puts the previous
+files back, reloads the service and records `rolled-back`. The timer is transient, so a reboot cancels it: the boot
+unit `xrcopilotlab-remediation-boot.service` (installed with the executor, same sandbox) runs
+`xrc-remediate rollback-overdue`, which puts back every lockout fix past its 10 minutes or interrupted half-way, and
+arms the timer again for one still inside them. A timer that fires early (the clock stepped back) is armed again for
+the time left; a rollback waits up to 10 minutes for a decision in progress to finish. After every decision the host
+audit (when installed) runs again, so posture and page catch up soon after.
 
 **What the executor never does:** run text it received; touch anything outside its catalogue; reach the network (it
 runs in a `systemd-run` sandbox with `PrivateNetwork=yes`, a read-only system and only `sshd_config.d`, nginx, the
 ModSecurity folder, `apt.conf.d`, the nginx and ModSecurity logs and its own state folder writable); install packages; edit the main
 `sshd_config`; switch UFW on; act without a person (nothing starts it but `xrc-remediate`, and the rollback timer it
-arms itself, which can only put things back).
+arms itself and the boot unit, which can only put things back).
 
 **Where it works:** in `Server:Mode=logs`, a server with its executor. In `simulated` mode proposals are stored and
-listed but no executor runs; on a `collector` the proposal tools and endpoints answer that they are not available.
+listed but no executor runs; on a `collector` the MCP fix tools answer that they are not available on a collector, and
+`/api/fixes` and its sub-paths are not mapped at all (**404**).
 In [Docker](#install-in-docker-a-vps-a-mini-pc) the executor changes the container, not the host: see its limits.
 
 **On the page** the proposals are in the password-protected tab (*Da sistemare*), never on the public map: what each
@@ -1077,7 +1093,7 @@ sudo ./install.sh --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,
 | `modsecurity` | Needs nginx. Installs the ModSecurity v3 nginx module and the OWASP Core Rule Set, in **detection only** (`SecRuleEngine DetectionOnly`): it reads every request, bodies included, and writes the ones the CRS would block to `/var/log/modsecurity/audit.json` (JSON, readable by `adm`, rotated with `copytruncate`), but blocks nothing. Switched on for every site with one file in `conf.d` (a site with `modsecurity off;` stays off); the toolkit's own API and the monitoring page are excluded. `nginx -t` is run before and after: if it fails, the file is removed and nginx is left untouched. The package's own rule loader uses a directive ModSecurity v3 rejects, so the CRS files are included one by one. It also adds `/etc/modsecurity/xrcopilotlab/ai.conf`: three rules (ids 200101-200103) for text written to take over an AI in a request body or query string, see [Guarding the customer's own AI](#guarding-the-customers-own-ai) |
 | `wireguard` | Installs WireGuard, `qrencode` (QR codes for the phone app) and the command **`xrc-vpn`**, with which **the customer** manages the users: no user is created by the script, nor ever by Hevolus. The server's key is made at the **first start** (`xrcopilotlab-vpn-init`), never during the install, so an image built with `--no-start` does not give every customer the same key. The VPN (interface `wgxrc`, UDP 51820, networks `10.88.0.0/24` and an IPv6 ULA /64) reaches **only the internal network** (the one of the default route, printed at the end of the install, or `VPN_LAN`; IPv4 and IPv6) and the sites behind routers, never the internet through this server. With `VPN_LAN=none` it is a central server (a VPS) that connects the sites. Creates the group `vpn-admin`, whose members may run `xrc-vpn` (and nothing else) through `sudo` with their own password. Every minute it writes who is connected for the toolkit, without any key. UFW is not touched: if it is on, the script prints the rule to add |
 | `audit` | Installs nothing from outside: the command **`xrc-audit`** and a timer that starts the toolkit's own program as root every 15 minutes, read-only and with no network ([the host audit](#the-host-audit-what-the-logs-do-not-show)). The first run takes the baseline; what changes later is shown in "what to fix" until the customer accepts it (`xrc-audit accept`). Every run also reads how the host is kept (security updates, UFW's rules, nginx's certificates, Docker's containers), from files only. Not for the Docker install: in a container it would audit the container, not the host |
-| `remediation` | Installs nothing from outside: the command **`xrc-remediate`** and its state folder `/var/lib/xrcopilotlab-remediation` (root, readable by the toolkit's group). Nothing runs by itself: a person on the server approves or rejects the fixes proposed over MCP or REST, and the executor applies only the fixes of its compiled catalogue, in a sandbox with no network, with a 10-minute rollback for the fixes that could lock someone out ([Fixes](#fixes-propose-over-mcp-decide-over-ssh)). Without it, proposals are still stored and shown, with the commands to run by hand |
+| `remediation` | Installs nothing from outside: the command **`xrc-remediate`**, its state folder `/var/lib/xrcopilotlab-remediation` (root, readable by the toolkit's group) and a boot-time unit that only puts back the fixes a reboot left on trial. Nothing applies a fix by itself: a person on the server approves or rejects the fixes proposed over MCP or REST, and the executor applies only the fixes of its compiled catalogue, in a sandbox with no network, with a 10-minute rollback for the fixes that could lock someone out ([Fixes](#fixes-propose-over-mcp-decide-over-ssh)). Without it, proposals are still stored and shown, with the commands to run by hand |
 
 **Suricata needs memory:** about 1.5 GB with all the ET Open rules (measured in the lab). Install it on servers with
 4 GB or more, or trim the rules first (`/etc/suricata/disable.conf`, then `suricata-update`).
@@ -1834,6 +1850,7 @@ is where.
 | `/etc/systemd/system/xrcopilotlab-audit.service`, `.timer` | With `--with audit`: the audit, every 15 minutes, as root with read-only capabilities, no network, nothing writable but its state | everyone |
 | `/var/lib/xrcopilotlab-audit/state.json` | The host as the audit saw it, and the baseline: accounts, fingerprints of the SSH **public** keys, hashes of what starts by itself; the names of the packages with a security update waiting, UFW's rules, the certificates' names and expiry, the containers' names and images. **No password hash, no key** | root, group `xrcopilot-intrusion` (the toolkit) |
 | `/usr/local/sbin/xrc-remediate` | With `--with remediation`: the command a person uses to read the proposed fixes and decide them (it re-runs itself with `sudo`) | everyone |
+| `/etc/systemd/system/xrcopilotlab-remediation-boot.service` | With `--with remediation`: at boot, puts back the lockout fixes a reboot left on trial (`xrc-remediate rollback-overdue`), in the executor's sandbox; it can only put things back | everyone |
 | `/var/lib/xrcopilotlab-intrusion-mcp/proposals.json` | The proposed fixes, written by the toolkit's service (who proposed, what, why). **No key** | root and the service |
 | `/var/lib/xrcopilotlab-remediation/` | With `--with remediation`: `decisions.json` (every decision and outcome: who, when, what the check said), written only by the executor; `backups/` (the files a fix replaced, to put them back; root only); `lock` | root, group `xrcopilot-intrusion` reads `decisions.json` |
 | `/etc/sudoers.d/xrcopilotlab-vpn` | The group `vpn-admin` may run `xrc-vpn` (and nothing else) with its own password | root |
@@ -1946,7 +1963,10 @@ Fifteen tools, the same on MCP (`/mcp`) and REST (`/api`), all read-only but `in
 | A VPN user never connects | The router's port forwarding (UDP 51820), the address (`xrc-vpn show`), a line without public IPv4 (use IPv6): see [docs/guida-vpn.md](docs/guida-vpn.md) |
 | `intrusion_propose_fix` says *this key can only read*, `POST /api/fixes` answers **403** | The key has no `propose` role: see [Authentication](#authentication) and [Connect Claude Desktop](#connect-claude-desktop) |
 | `xrc-remediate approve` says the preliminary check failed | Nothing was changed; the message says why (e.g. no usable SSH key for a member of `sudo` before turning passwords off: add one first) |
-| A fix went back by itself (`rolled-back`) | Nobody ran `xrc-remediate confirm <id>` within 10 minutes: if you can still log in from a new SSH session, have it proposed again and confirm in time |
+| A fix went back by itself (`rolled-back`) | Nobody ran `xrc-remediate confirm <id>` within 10 minutes (or the server rebooted after them): if you can still log in from a new SSH session (or, for nginx and WAF fixes, the site and the page still answer), have it proposed again and confirm in time |
+| `xrc-remediate approve` says the proposal changed after you read it | The proposal's action is not the one `show` printed: read it again with `xrc-remediate show <id>` |
+| Proposing a fix answers *too many open proposals* | 500 proposals are open: decide some on the server (`xrc-remediate reject <id>`) before new ones are accepted |
+| `waf-enable-blocking` refuses: *senza «modsecurity off;»* | A site sends requests to the toolkit's API (`127.0.0.1:8470`) through the WAF: add `modsecurity off;` to that `server` block (as the monitoring page's site does), `sudo nginx -t && sudo systemctl reload nginx`, and approve again |
 | Claude Desktop does not show the toolkit's tools | Node.js installed (`npx`); the address ends in `/mcp`; no spaces in `X-API-Key:${…}`; try the same `npx mcp-remote <url> --header …` in a terminal |
 | The lab: **make up** fails building `server` | A guardian's repository is down: run `make up` again later |
 | The lab: the page shows nothing after an attack | Wait a few seconds (the page refreshes every 5 s), and check the period (*ultime 24 ore*) |
@@ -2049,7 +2069,8 @@ tests/                                   parsers, analyzer, geo, the simulated s
 deploy/linux/                            systemd unit, install script, guardians (--with), the monitoring page (dashboard.sh), production settings,
                                          xrc-vpn (the customer's VPN users: add, revoke, reissue, lan, endpoint; state for the toolkit),
                                          xrc-audit (the host audit: status, run, accept),
-                                         xrc-remediate (the proposed fixes: status, show, approve, confirm, reject, undo, done, catalog)
+                                         xrc-remediate (the proposed fixes: status, show, approve, confirm, reject, undo, done, catalog,
+                                         rollback-overdue, run at boot by xrcopilotlab-remediation-boot.service)
 deploy/docker/                           the server in Docker: Dockerfile (targets server and lab), compose.yml for a real host,
                                          server.env.example, xrc-docker-start (the container's start: install.sh again, then systemd)
 lab/                                     the Docker lab: lab-01's files on top of the server image, the attacker, the tunnel

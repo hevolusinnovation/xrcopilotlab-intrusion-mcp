@@ -49,8 +49,8 @@ fuori dal proprio server.
 - Approvazione automatica, anche "solo per le azioni a basso rischio".
 - Connettore nativo di Claude Desktop (header `Authorization: Bearer`): si usa il ponte `mcp-remote` con `X-API-Key`.
 - Modalità `collector` (più host): la parte 1 vale solo per `Server:Mode=logs`, un server con il suo esecutore. In
-  `simulated` i tool di proposta funzionano sul registro ma non c'è esecutore; in `collector` i tool di scrittura
-  rispondono che non sono disponibili.
+  `simulated` i tool di proposta funzionano sul registro ma non c'è esecutore; in `collector` i tool MCP rispondono
+  che non sono disponibili e `/api/fixes*` non è mappato (404).
 - Approvare o confermare dalla pagina o da un'API: escluso per scelta dell'utente.
 - Azioni che installano pacchetti o richiedono rete: restano manuali (comandi mostrati).
 
@@ -161,7 +161,7 @@ Codice nel repository, mai configurazione esterna. Ogni azione dichiara:
   finding dipendono dal traffico: `waf-detection-only` scatta solo con alert WAF, quelli SSH solo con la porta
   pubblica, quindi il loro silenzio non prova niente). Es. `sshd -T` riporta `passwordauthentication no`, `nginx -T`
   non contiene protocolli vecchi, `SecRuleEngine On` effettivo. Più un controllo di salute (servizio attivo, config
-  valida, sito/pagina rispondono in locale);
+  valida); il controllo HTTP locale di sito e pagina è stato tolto (l'esecutore non ha rete, vedi Esecutore);
 - `manual`: i comandi equivalenti da mostrare a chi preferisce farlo a mano o non ha installato l'esecutore.
 
 Catalogo iniziale (proposta, rivedibile):
@@ -203,6 +203,21 @@ rifiuta e la pagina/CLI mostrano i comandi.
 - **Conferma-o-rollback** per le azioni `lockout`: dopo l'applicazione `approve` programma il rollback (default 10
   min, `systemd-run --on-active`) e stampa: *"Apri una NUOVA sessione SSH e lancia `xrc-remediate confirm <id>`. Se
   non ci riesci, fra 10 minuti torna tutto com'era."* Se la verifica di salute fallisce, rollback immediato.
+  L'istruzione di conferma dipende dall'azione (campo `ConfirmInstruction` del catalogo): per le azioni SSH una nuova
+  sessione SSH; per `nginx-modern-tls` e `waf-enable-blocking` aprire il sito e la pagina di monitoraggio da un browser,
+  poi `sudo xrc-remediate confirm <id>` anche dalla sessione attuale.
+- **Controllo di salute locale via HTTP: tolto.** L'esecutore gira con `PrivateNetwork=yes`, quindi non può
+  raggiungere né il sito né la pagina in locale; la verifica resta sulla configurazione effettiva (`sshd -T`,
+  `nginx -T`, `nginx -t`) e sul servizio attivo, e la prova che il sito risponde la fa la persona prima di confermare.
+- **La rete di sicurezza non dipende da `proposals.json`.** Ogni decisione porta l'`ActionId` applicato (scritto su
+  `applying` e ripetuto sulle successive): `confirm`, `undo` e `rollback-due` prendono l'azione solo da
+  `decisions.json` e funzionano anche se la proposta manca, è cambiata o il file è danneggiato (file vecchi senza
+  `ActionId`: si usa la proposta se c'è, altrimenti rifiuto esplicito). `approve --expect-action <id>`: lo script
+  passa l'azione che ha mostrato e l'esecutore rifiuta se nel frattempo è cambiata.
+- **Riavvio.** I timer di ritorno sono transitori: `xrcopilotlab-remediation-boot.service` (oneshot all'avvio, stessa
+  sandbox) lancia `remediate rollback-overdue`, che riporta indietro le azioni `lockout` scadute o interrotte a metà e
+  riprogramma i timer di quelle ancora nella finestra. Un timer scattato in anticipo (orologio spostato indietro) si
+  riprogramma per il tempo che manca; i rollback aspettano il lock fino a 10 minuti.
 - **Verifica**: l'esito `verified` / `unverified` viene dal `verify` dell'azione; in più l'esecutore lancia l'audit,
   così posture e pagina si aggiornano.
 - Senza esecutore installato: le proposte si vedono (pagina, MCP) con i comandi `manual`; la persona li esegue a mano.
