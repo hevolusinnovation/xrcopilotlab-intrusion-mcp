@@ -35,15 +35,15 @@ public static class FixCatalog
             ["printf 'PasswordAuthentication no\\n' | sudo tee /etc/ssh/sshd_config.d/10-no-passwords.conf && sudo systemctl reload ssh"],
             "Si torna indietro togliendo il file di configurazione creato e ricaricando SSH; senza una chiave valida si resta fuori dal server."),
         new("nginx-modern-tls", "Solo le versioni moderne di TLS",
-            "Il server web smette di accettare le vecchie versioni di TLS, che hanno attacchi noti e che nessun browser attuale richiede.",
+            "Il server web smette di accettare le vecchie versioni di TLS, che hanno attacchi noti e che nessun browser attuale richiede. Se un sito imposta da solo i vecchi protocolli nel proprio file, quel file va cambiato a mano e il controllo continuerà a segnalarlo.",
             ["tls-old-protocols"], FixRisk.Lockout, "proteggi", false,
-            ["sudo sed -i 's/^\\s*ssl_protocols .*/    ssl_protocols TLSv1.2 TLSv1.3;/' /etc/nginx/nginx.conf && sudo nginx -t && sudo systemctl reload nginx"],
-            "Si torna indietro ripristinando la copia della configurazione di nginx salvata prima della modifica; chi usava un dispositivo molto vecchio potrebbe non riuscire più a collegarsi."),
+            ["sudo sed -i.bak 's/^\\s*ssl_protocols .*/    ssl_protocols TLSv1.2 TLSv1.3;/' /etc/nginx/nginx.conf && sudo nginx -t && sudo systemctl reload nginx"],
+            "Si torna indietro ripristinando la copia di nginx.conf salvata come nginx.conf.bak; chi usava un dispositivo molto vecchio potrebbe non riuscire più a collegarsi."),
         new("waf-enable-blocking", "Il firewall web blocca davvero",
             "Il firewall web smette di limitarsi a osservare e blocca le richieste che riconosce come attacchi. Una richiesta legittima scambiata per un attacco verrebbe respinta.",
             ["waf-detection-only"], FixRisk.Lockout, "blindato", false,
-            ["sudo sed -i 's/^SecRuleEngine .*/SecRuleEngine On/' /etc/modsecurity/modsecurity.conf && sudo nginx -t && sudo systemctl reload nginx"],
-            "Si torna indietro rimettendo il firewall web in sola osservazione (SecRuleEngine DetectionOnly) e ricaricando nginx."),
+            ["sudo sed -i.bak 's/^SecRuleEngine .*/SecRuleEngine On/' /etc/modsecurity/xrcopilotlab/main.conf && sudo nginx -t && sudo systemctl reload nginx"],
+            "Si torna indietro ripristinando la copia salvata come main.conf.bak (o rimettendo SecRuleEngine DetectionOnly) e ricaricando nginx."),
     ];
 
     /// <summary>The action with this exact id (case-sensitive), or null.</summary>

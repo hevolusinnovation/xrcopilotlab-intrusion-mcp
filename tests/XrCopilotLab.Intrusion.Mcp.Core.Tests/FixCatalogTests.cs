@@ -58,4 +58,11 @@ public class FixCatalogTests
         Assert.Null(FixCatalog.Find(null));
         Assert.Null(FixCatalog.Find("nope"));
     }
+
+    [Fact]
+    public void Commands_touch_the_files_the_toolkit_reads()
+    {
+        Assert.Contains("/etc/modsecurity/xrcopilotlab/main.conf", FixCatalog.Find("waf-enable-blocking")!.ManualCommands[0]);
+        Assert.Contains("sed -i.bak", FixCatalog.Find("nginx-modern-tls")!.ManualCommands[0]);
+    }
 }
