@@ -28,14 +28,13 @@ public sealed partial class NginxModernTlsAction : IRemediationAction
         if (h.ReadFile(NginxConf) is not { } conf) return Fail($"{NginxConf} non trovato");
         if (Rewrite(conf, out var error) is not { } updated) return Fail(error);
 
-        var saved = Save(h, backupDir, NginxConf);
-        if (!saved.Ok) return saved;
+        var written = SaveAndWrite(h, backupDir, NginxConf, updated);
+        if (!written.Ok) return written;
 
-        h.WriteFile(NginxConf, updated);
         var test = h.Run("nginx", "-t");
         if (test.ExitCode != 0)
         {
-            var restore = Restore(h, backupDir, NginxConf, out _);
+            var restore = Restore(h, backupDir, NginxConf, out _, out _);
             return Fail($"nginx -t rifiuta la configurazione ({Short(test.Output)}); {restore.Detail}");
         }
 
@@ -54,7 +53,7 @@ public sealed partial class NginxModernTlsAction : IRemediationAction
         return Ok("nginx -T: nessun ssl_protocols con versioni vecchie, nginx attivo");
     }
 
-    public StepResult Rollback(IHostSystem h, string backupDir) => RestoreAndReload(h, backupDir, NginxConf, "nginx");
+    public StepResult Rollback(IHostSystem h, string backupDir) => RestoreAndReload(h, backupDir, NginxConf, ["nginx", "-t"], "nginx");
 
     /// <summary>
     /// "TLSv1 TLSv1.1 in /path" for each file of an <c>nginx -T</c> dump with an ssl_protocols directive naming an old

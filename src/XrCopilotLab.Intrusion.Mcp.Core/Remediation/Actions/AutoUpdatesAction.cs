@@ -20,10 +20,7 @@ public sealed class AutoUpdatesAction : IRemediationAction
 
     public StepResult Apply(IHostSystem h, string backupDir)
     {
-        var saved = Save(h, backupDir, ConfFile);
-        if (!saved.Ok) return saved;
-        h.WriteFile(ConfFile, "APT::Periodic::Update-Package-Lists \"1\";\n" + Enabled + "\n");
-        return Ok(ConfFile + " scritto");
+        return SaveAndWrite(h, backupDir, ConfFile, "APT::Periodic::Update-Package-Lists \"1\";\n" + Enabled + "\n");
     }
 
     public StepResult Verify(IHostSystem h)
@@ -35,5 +32,5 @@ public sealed class AutoUpdatesAction : IRemediationAction
             : Fail("apt-config non riporta " + Enabled + ": un altro file in /etc/apt/apt.conf.d lo spegne");
     }
 
-    public StepResult Rollback(IHostSystem h, string backupDir) => RestoreAndReload(h, backupDir, ConfFile);
+    public StepResult Rollback(IHostSystem h, string backupDir) => RestoreAndReload(h, backupDir, ConfFile, null);
 }

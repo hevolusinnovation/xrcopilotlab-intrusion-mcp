@@ -23,8 +23,19 @@ public class ActionTests
 
     private static IRemediationAction Action(string id) => RemediationActions.All[id];
 
+    private const string SshdDefaults = "port 22\npermitrootlogin prohibit-password\npasswordauthentication yes\nusepam yes\n" +
+        "kbdinteractiveauthentication no\nauthorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\nauthorizedkeyscommand none\n";
+
+    private void Sshd(string extra = "", string? replace = null, string? with = null)
+    {
+        var dump = SshdDefaults;
+        if (replace is not null) dump = string.Join('\n', dump.Split('\n').Select(l => l.StartsWith(replace + " ", StringComparison.Ordinal) ? with ?? "" : l));
+        _h.Commands["sshd -T"] = new CommandResult(0, dump + extra);
+    }
+
     private void SshHost()
     {
+        Sshd();
         _h.Files[SshdConfig] = "# defaults\nInclude /etc/ssh/sshd_config.d/*.conf\nPort 22\n";
         _h.Files["/etc/passwd"] = Passwd;
         _h.Files["/etc/group"] = Group;
@@ -60,15 +71,122 @@ public class ActionTests
         Assert.True(Action("ssh-disable-password-auth").Precheck(_h).Ok);
     }
 
-    [Fact]
-    public void Password_auth_ignores_root_key_when_root_cannot_log_in()
+    [Theory]
+    [InlineData("yes", true)]
+    [InlineData("prohibit-password", true)]
+    [InlineData("without-password", true)]
+    [InlineData("no", false)]
+    [InlineData("forced-commands-only", false)]
+    public void Password_auth_counts_root_only_when_root_may_log_in_with_a_key(string permit, bool ok)
     {
         SshHost();
         _h.Files["/root/.ssh/authorized_keys"] = Key + "\n";
-        Assert.True(Action("ssh-disable-password-auth").Precheck(_h).Ok);
+        Sshd(replace: "permitrootlogin", with: "PermitRootLogin " + permit);
 
-        _h.Commands["sshd -T"] = new CommandResult(0, "port 22\nPermitRootLogin no\n");
+        Assert.Equal(ok, Action("ssh-disable-password-auth").Precheck(_h).Ok);
+    }
+
+    [Fact]
+    public void Password_auth_refuses_when_sshd_T_fails()
+    {
+        SshHost();
+        _h.Files["/root/.ssh/authorized_keys"] = Key + "\n";
+        _h.Files["/home/mario/.ssh/authorized_keys"] = Key + "\n";
+        _h.Commands["sshd -T"] = new CommandResult(255, "Missing privilege separation directory: /run/sshd");
+
+        var r = Action("ssh-disable-password-auth").Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains("sshd -T", r.Detail);
+    }
+
+    [Theory]
+    [InlineData("command=\"/bin/false\" ")]
+    [InlineData("no-port-forwarding,command=\"echo 'Please login as ubuntu'\" ")]
+    [InlineData("restrict ")]
+    [InlineData("restrict,no-pty ")]
+    public void Password_auth_skips_keys_that_give_no_shell(string options)
+    {
+        SshHost();
+        _h.Files["/root/.ssh/authorized_keys"] = options + Key + "\n";
+        _h.Files["/home/mario/.ssh/authorized_keys"] = options + Key + "\n";
+
         Assert.False(Action("ssh-disable-password-auth").Precheck(_h).Ok);
+
+        _h.Files["/home/mario/.ssh/authorized_keys"] = "restrict,pty " + Key + "\n";
+        Assert.True(Action("ssh-disable-password-auth").Precheck(_h).Ok);
+        _h.Files["/home/mario/.ssh/authorized_keys"] = "from=\"10.0.0.0/8\" " + Key + "\n";
+        Assert.True(Action("ssh-disable-password-auth").Precheck(_h).Ok);
+    }
+
+    [Theory]
+    [InlineData("authorizedkeysfile", "authorizedkeysfile /etc/ssh/keys/%u", "AuthorizedKeysFile")]
+    [InlineData("authorizedkeysfile", "", "AuthorizedKeysFile")]
+    [InlineData("authorizedkeyscommand", "authorizedkeyscommand /usr/bin/fetch-keys %u", "AuthorizedKeysCommand")]
+    public void Password_auth_refuses_keys_kept_elsewhere(string option, string line, string named)
+    {
+        SshHost();
+        _h.Files["/home/mario/.ssh/authorized_keys"] = Key + "\n";
+        Sshd(replace: option, with: line);
+
+        var r = Action("ssh-disable-password-auth").Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains(named, r.Detail);
+    }
+
+    [Theory]
+    [InlineData("allowusers deploy")]
+    [InlineData("allowgroups ssh-users")]
+    [InlineData("denyusers mario")]
+    [InlineData("denygroups sudo")]
+    public void Password_auth_refuses_with_allow_or_deny_lists(string line)
+    {
+        SshHost();
+        _h.Files["/home/mario/.ssh/authorized_keys"] = Key + "\n";
+        Sshd(extra: line + "\n");
+
+        var r = Action("ssh-disable-password-auth").Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains(line.Split(' ')[0], r.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Root_login_needs_another_admin_key_when_passwords_are_off()
+    {
+        SshHost();
+        _h.Files["/root/.ssh/authorized_keys"] = Key + "\n";
+        var action = Action("ssh-disable-root-login");
+        Assert.True(action.Precheck(_h).Ok);
+
+        Sshd(replace: "passwordauthentication", with: "passwordauthentication no");
+        var r = action.Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains("chiave", r.Detail);
+
+        _h.Files["/home/mario/.ssh/authorized_keys"] = Key + "\n";
+        Assert.True(action.Precheck(_h).Ok);
+    }
+
+    [Theory]
+    [InlineData("kbdinteractiveauthentication yes")]
+    [InlineData("challengeresponseauthentication yes")]
+    public void Password_verify_fails_when_pam_still_takes_passwords(string line)
+    {
+        SshHost();
+        _h.Commands["systemctl is-active ssh"] = new CommandResult(0, "active\n");
+        var action = Action("ssh-disable-password-auth");
+        string Dump(string pam) => SshdDefaults.Replace("passwordauthentication yes", "passwordauthentication no")
+            .Replace("kbdinteractiveauthentication no\n", "").Replace("usepam yes", "usepam " + pam);
+        _h.Commands["sshd -T"] = new CommandResult(0, Dump("yes") + "kbdinteractiveauthentication no\n");
+        Assert.True(action.Verify(_h).Ok);
+
+        _h.Commands["sshd -T"] = new CommandResult(0, Dump("yes") + line + "\n");
+        var r = action.Verify(_h);
+        Assert.False(r.Ok);
+        Assert.Contains("PAM", r.Detail);
+
+        _h.Commands["sshd -T"] = new CommandResult(0, Dump("no") + line + "\n");
+        Assert.True(action.Verify(_h).Ok);
+        Assert.DoesNotContain(_h.Files, f => f.Value.Contains("KbdInteractive", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -296,7 +414,83 @@ public class ActionTests
 
         Assert.True(r.Ok, r.Detail);
         Assert.Equal(UbuntuNginx, _h.Files[NginxConf]);
-        Assert.Equal(["systemctl reload nginx"], _h.Ran);
+        Assert.Equal(["nginx -t", "systemctl reload nginx"], _h.Ran);
+    }
+
+    [Fact]
+    public void Nginx_rollback_that_fails_the_test_puts_back_what_was_there()
+    {
+        _h.Files[NginxConf] = UbuntuNginx;
+        var action = Action("nginx-modern-tls");
+        Assert.True(action.Apply(_h, Backup).Ok);
+        var applied = _h.Files[NginxConf];
+        _h.Ran.Clear();
+        _h.Commands["nginx -t"] = new CommandResult(1, "nginx: [emerg] unknown directive");
+
+        var r = action.Rollback(_h, Backup);
+
+        Assert.False(r.Ok);
+        Assert.Contains("unknown directive", r.Detail);
+        Assert.Equal(applied, _h.Files[NginxConf]);
+        Assert.Equal(["nginx -t"], _h.Ran);
+    }
+
+    [Fact]
+    public void Rollback_refuses_a_file_changed_after_the_fix()
+    {
+        _h.Files[NginxConf] = UbuntuNginx;
+        var action = Action("nginx-modern-tls");
+        Assert.True(action.Apply(_h, Backup).Ok);
+        _h.Files[NginxConf] += "# edited by hand\n";
+        _h.Ran.Clear();
+
+        var r = action.Rollback(_h, Backup);
+
+        Assert.False(r.Ok);
+        Assert.Contains("file cambiato dopo la correzione: ripristina a mano", r.Detail);
+        Assert.EndsWith("# edited by hand\n", _h.Files[NginxConf]);
+        Assert.Empty(_h.Ran);
+    }
+
+    [Fact]
+    public void Rollback_refuses_a_file_deleted_after_the_fix_when_it_existed_before()
+    {
+        _h.Files[AutoUpgrades] = "APT::Periodic::Unattended-Upgrade \"0\";\n";
+        var action = Action("enable-auto-updates");
+        Assert.True(action.Apply(_h, Backup).Ok);
+        _h.Files.Remove(AutoUpgrades);
+
+        var r = action.Rollback(_h, Backup);
+
+        Assert.False(r.Ok);
+        Assert.Contains("ripristina a mano", r.Detail);
+        Assert.False(_h.Files.ContainsKey(AutoUpgrades));
+    }
+
+    [Fact]
+    public void Rollback_of_a_new_file_already_gone_is_fine()
+    {
+        SshHost();
+        var action = Action("ssh-disable-root-login");
+        Assert.True(action.Apply(_h, Backup).Ok);
+        _h.Files.Remove(RootDropIn);
+
+        Assert.True(action.Rollback(_h, Backup).Ok);
+    }
+
+    [Fact]
+    public void Copy_without_its_marker_is_not_restored()
+    {
+        // A copy torn by a crash in Save: Apply never went on to change the file.
+        _h.Files[NginxConf] = UbuntuNginx;
+        _h.Files[Backup + "/nginx.conf"] = "http {";
+
+        var r = Action("nginx-modern-tls").Rollback(_h, Backup);
+
+        Assert.True(r.Ok);
+        Assert.Contains("niente da ripristinare", r.Detail);
+        Assert.Equal(UbuntuNginx, _h.Files[NginxConf]);
+        Assert.Empty(_h.Ran);
     }
 
     // ---- WAF ----
@@ -332,6 +526,22 @@ public class ActionTests
         Assert.True(action.Rollback(_h, Backup).Ok);
         Assert.Equal(Waf, _h.Files[WafConf]);
         Assert.False(action.Verify(_h).Ok);
+    }
+
+    [Fact]
+    public void Waf_rollback_that_fails_the_test_puts_back_what_was_there()
+    {
+        _h.Files[WafConf] = Waf;
+        var action = Action("waf-enable-blocking");
+        Assert.True(action.Apply(_h, Backup).Ok);
+        var applied = _h.Files[WafConf];
+        _h.Ran.Clear();
+        _h.Commands["nginx -t"] = new CommandResult(1, "nginx: [emerg] modsecurity rules");
+
+        Assert.False(action.Rollback(_h, Backup).Ok);
+
+        Assert.Equal(applied, _h.Files[WafConf]);
+        Assert.Equal(["nginx -t"], _h.Ran);
     }
 
     // ---- automatic updates ----

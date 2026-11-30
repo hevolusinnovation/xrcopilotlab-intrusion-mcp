@@ -1,73 +1,112 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace XrCopilotLab.Intrusion.Mcp.Core.Remediation.Actions;
 
 /// <summary>
 /// The steps the catalogue actions share: saving a file before it changes, putting it back, and asking systemd about a
-/// service. A backup is <c>backupDir/&lt;file name&gt;</c> with the original content, or <c>&lt;file name&gt;.absent</c>
-/// when there was no original, so a rollback deletes instead of writing a file that never existed.
+/// service. Under <c>backupDir</c>, for a file <c>&lt;name&gt;</c>:
+/// <list type="bullet">
+/// <item><c>&lt;name&gt;</c> + <c>&lt;name&gt;.ok</c>: the original content; the copy counts only once its marker is
+/// there, written after the copy was read back intact (a copy torn by a crash is never restored).</item>
+/// <item><c>&lt;name&gt;.absent</c>: there was no original, so a rollback deletes instead of writing.</item>
+/// <item><c>&lt;name&gt;.applied</c>: the SHA-256 of what Apply wrote, so a rollback never overwrites a file someone
+/// changed after the fix.</item>
+/// </list>
 /// </summary>
 internal static class ActionSteps
 {
-    private const string AbsentSuffix = ".absent";
+    public const string ChangedByHand = "file cambiato dopo la correzione: ripristina a mano";
 
     public static StepResult Ok(string detail) => new(true, detail);
     public static StepResult Fail(string detail) => new(false, detail);
 
     /// <summary>
-    /// Saves <paramref name="path"/> under <paramref name="backupDir"/> and reads the copy back. A copy already there is
-    /// kept: it is the original, taken before an earlier attempt of the same proposal changed anything.
+    /// Saves <paramref name="path"/> under <paramref name="backupDir"/>, records the hash of <paramref name="content"/>,
+    /// then writes it to <paramref name="path"/>. Nothing reaches <paramref name="path"/> unless the copy is complete.
+    /// A complete copy already there is kept: it is the original, taken before an earlier attempt changed anything.
     /// </summary>
-    public static StepResult Save(IHostSystem h, string backupDir, string path)
+    public static StepResult SaveAndWrite(IHostSystem h, string backupDir, string path, string content)
     {
-        var (copy, absent) = BackupPaths(backupDir, path);
-        if (h.Exists(copy) || h.Exists(absent)) return Ok($"copia di {path} già presente");
+        var b = new Backup(backupDir, path);
         try
         {
-            if (h.ReadFile(path) is { } original)
+            if (!h.Exists(b.Ok) && !h.Exists(b.Absent))
             {
-                h.WriteFile(copy, original);
-                if (h.ReadFile(copy) != original) return Fail($"la copia di {path} non corrisponde all'originale");
+                if (h.ReadFile(path) is { } original)
+                {
+                    h.WriteFile(b.Copy, original);
+                    if (h.ReadFile(b.Copy) != original) return Fail($"la copia di {path} non corrisponde all'originale, nulla è stato cambiato");
+                    h.WriteFile(b.Ok, "");
+                }
+                else h.WriteFile(b.Absent, "");
+                if (!h.Exists(b.Ok) && !h.Exists(b.Absent)) return Fail($"impossibile registrare la copia di {path}, nulla è stato cambiato");
             }
-            else
-            {
-                h.WriteFile(absent, "");
-                if (!h.Exists(absent)) return Fail($"impossibile registrare che {path} non esiste");
-            }
-            return Ok($"copia di {path} salvata");
+            h.WriteFile(b.Applied, Hash(content));
         }
         catch (Exception ex)
         {
-            return Fail($"impossibile salvare la copia di {path}: {ex.Message}");
+            return Fail($"impossibile salvare la copia di {path}, nulla è stato cambiato: {ex.Message}");
         }
+        h.WriteFile(path, content);
+        return Ok($"{path} scritto");
     }
 
     /// <summary>
-    /// Puts <paramref name="path"/> back as <see cref="Save"/> found it. With no copy at all nothing is touched: Apply
-    /// never got as far as changing the file. <paramref name="hadCopy"/> says a copy was there, so the service must be
-    /// reloaded even when the file already matches it (an earlier rollback may have stopped before its reload).
+    /// Puts <paramref name="path"/> back as <see cref="SaveAndWrite"/> found it. No complete copy: nothing is touched,
+    /// Apply never got as far as changing the file. A file that is neither the original nor what Apply wrote was
+    /// changed by someone else: refused, untouched. <paramref name="hadCopy"/> says the service must be reloaded (even
+    /// when the file already matches: an earlier rollback may have stopped before its reload); <paramref name="before"/>
+    /// is what the file held when this rollback started, when the rollback wrote or deleted it.
     /// </summary>
-    public static StepResult Restore(IHostSystem h, string backupDir, string path, out bool hadCopy)
+    public static StepResult Restore(IHostSystem h, string backupDir, string path, out bool hadCopy, out (bool Changed, string? Content) before)
     {
-        var (copy, absent) = BackupPaths(backupDir, path);
-        if (h.ReadFile(copy) is { } original)
+        var b = new Backup(backupDir, path);
+        hadCopy = false;
+        before = (false, null);
+        var absent = h.Exists(b.Absent);
+        string? original = null;
+        if (!absent && (!h.Exists(b.Ok) || (original = h.ReadFile(b.Copy)) is null))
+            return Ok($"nessuna copia di {path}: niente da ripristinare");
+
+        var current = h.ReadFile(path);
+        if (current == original) // both null: the original was absent and the file is gone
         {
             hadCopy = true;
-            if (h.ReadFile(path) == original) return Ok($"{path} è già come prima");
-            h.WriteFile(path, original);
-            return Ok($"{path} ripristinato dalla copia");
+            return Ok($"{path} è già come prima");
         }
-        hadCopy = h.Exists(absent);
-        if (hadCopy) return Ok(h.DeleteFile(path) ? $"{path} rimosso (prima non c'era)" : $"{path} non c'è già più");
-        return Ok($"nessuna copia di {path}: niente da ripristinare");
+        if (current is null || h.ReadFile(b.Applied)?.Trim() != Hash(current))
+            return Fail($"{path}: {ChangedByHand}");
+
+        hadCopy = true;
+        before = (true, current);
+        if (original is null)
+        {
+            h.DeleteFile(path);
+            return Ok($"{path} rimosso (prima non c'era)");
+        }
+        h.WriteFile(path, original);
+        return Ok($"{path} ripristinato dalla copia");
     }
 
     /// <summary>
-    /// <see cref="Restore"/>, then a reload of the first of <paramref name="units"/> that takes it. Nothing restored, nothing
-    /// reloaded: the rollback of an Apply that never ran changes nothing at all.
+    /// <see cref="Restore"/>, then <paramref name="test"/> (when given and the file changed) and a reload of the first of
+    /// <paramref name="units"/> that takes it. A restored file that fails the test is put back as it was before the
+    /// rollback and nothing is reloaded. Nothing restored, nothing reloaded.
     /// </summary>
-    public static StepResult RestoreAndReload(IHostSystem h, string backupDir, string path, params string[] units)
+    public static StepResult RestoreAndReload(IHostSystem h, string backupDir, string path, string[]? test, params string[] units)
     {
-        var restore = Restore(h, backupDir, path, out var hadCopy);
-        if (!hadCopy || units.Length == 0) return restore;
+        var restore = Restore(h, backupDir, path, out var hadCopy, out var before);
+        if (!restore.Ok || !hadCopy || units.Length == 0) return restore;
+        if (test is [var program, .. var args] && before.Changed)
+        {
+            var check = h.Run(program, args);
+            if (check.ExitCode != 0)
+            {
+                h.WriteFile(path, before.Content!);
+                return Fail($"{restore.Detail}, ma {string.Join(' ', test)} lo rifiuta ({Short(check.Output)}): rimesso com'era, va controllato a mano");
+            }
+        }
         var reload = Systemctl(h, "reload", units);
         return reload.ExitCode == 0
             ? Ok(restore.Detail + ", servizio ricaricato")
@@ -101,9 +140,13 @@ internal static class ActionSteps
     public static IEnumerable<string> ActiveLines(string text) =>
         text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && l[0] != '#');
 
-    private static (string Copy, string Absent) BackupPaths(string backupDir, string path)
+    private static string Hash(string content) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
+
+    private readonly record struct Backup(string Copy, string Ok, string Absent, string Applied)
     {
-        var copy = backupDir.TrimEnd('/') + "/" + Path.GetFileName(path);
-        return (copy, copy + AbsentSuffix);
+        public Backup(string backupDir, string path) : this(Name(backupDir, path), Name(backupDir, path) + ".ok",
+            Name(backupDir, path) + ".absent", Name(backupDir, path) + ".applied") { }
+
+        private static string Name(string backupDir, string path) => backupDir.TrimEnd('/') + "/" + Path.GetFileName(path);
     }
 }

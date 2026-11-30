@@ -27,19 +27,17 @@ public sealed class WafBlockingAction : IRemediationAction
         if (h.ReadFile(MainConf) is not { } conf) return Fail($"{MainConf} non trovato");
         if (Engines(conf) is not ["DetectionOnly"]) return Fail($"{MainConf} non è più in DetectionOnly");
 
-        var saved = Save(h, backupDir, MainConf);
-        if (!saved.Ok) return saved;
-
         var lines = conf.Split('\n');
         for (var i = 0; i < lines.Length; i++)
             if (EngineValue(lines[i]) is not null)
                 lines[i] = lines[i][..(lines[i].Length - lines[i].TrimStart().Length)] + "SecRuleEngine On" + (lines[i].EndsWith('\r') ? "\r" : "");
-        h.WriteFile(MainConf, string.Join('\n', lines));
+        var written = SaveAndWrite(h, backupDir, MainConf, string.Join('\n', lines));
+        if (!written.Ok) return written;
 
         var test = h.Run("nginx", "-t");
         if (test.ExitCode != 0)
         {
-            var restore = Restore(h, backupDir, MainConf, out _);
+            var restore = Restore(h, backupDir, MainConf, out _, out _);
             return Fail($"nginx -t rifiuta la configurazione ({Short(test.Output)}); {restore.Detail}");
         }
         var reload = Systemctl(h, "reload", "nginx");
@@ -56,7 +54,7 @@ public sealed class WafBlockingAction : IRemediationAction
         return Ok("SecRuleEngine On, nginx -t ok, nginx attivo");
     }
 
-    public StepResult Rollback(IHostSystem h, string backupDir) => RestoreAndReload(h, backupDir, MainConf, "nginx");
+    public StepResult Rollback(IHostSystem h, string backupDir) => RestoreAndReload(h, backupDir, MainConf, ["nginx", "-t"], "nginx");
 
     // The values of the active SecRuleEngine lines, in order (ModSecurity reads directive names without case).
     private static List<string> Engines(string conf) => conf.Split('\n').Select(EngineValue).OfType<string>().ToList();
