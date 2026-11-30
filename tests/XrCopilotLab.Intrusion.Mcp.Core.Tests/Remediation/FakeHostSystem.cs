@@ -16,6 +16,9 @@ public sealed class FakeHostSystem : IHostSystem
     public bool DeleteFile(string path) => Files.Remove(path);
     public bool Exists(string path) => Files.ContainsKey(path) || Directories.Contains(path);
     public void CreateDirectory(string path) => Directories.Add(path);
+    public IReadOnlyList<string> ListFiles(string directory) =>
+        Files.Keys.Where(f => f.StartsWith(directory.TrimEnd('/') + "/", StringComparison.Ordinal) && !f[(directory.TrimEnd('/').Length + 1)..].Contains('/'))
+            .Order(StringComparer.Ordinal).ToList();
 
     public CommandResult Run(string program, params string[] args)
     {

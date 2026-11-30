@@ -24,7 +24,7 @@ public class ActionTests
     private static IRemediationAction Action(string id) => RemediationActions.All[id];
 
     private const string SshdDefaults = "port 22\npermitrootlogin prohibit-password\npasswordauthentication yes\nusepam yes\n" +
-        "kbdinteractiveauthentication no\nauthorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\nauthorizedkeyscommand none\n";
+        "kbdinteractiveauthentication no\npubkeyauthentication yes\nauthenticationmethods any\nauthorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\nauthorizedkeyscommand none\n";
 
     private void Sshd(string extra = "", string? replace = null, string? with = null)
     {
@@ -147,6 +147,51 @@ public class ActionTests
         var r = Action("ssh-disable-password-auth").Precheck(_h);
         Assert.False(r.Ok);
         Assert.Contains(line.Split(' ')[0], r.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("pubkeyauthentication", "pubkeyauthentication no", "PubkeyAuthentication")]
+    [InlineData("pubkeyauthentication", "", "PubkeyAuthentication")]
+    [InlineData("authenticationmethods", "authenticationmethods publickey,password", "AuthenticationMethods")]
+    [InlineData("authenticationmethods", "", "AuthenticationMethods")]
+    public void Password_auth_refuses_when_keys_alone_may_not_be_enough(string option, string line, string named)
+    {
+        SshHost();
+        _h.Files["/home/mario/.ssh/authorized_keys"] = Key + "\n";
+        Sshd(replace: option, with: line);
+
+        var r = Action("ssh-disable-password-auth").Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains(named, r.Detail);
+    }
+
+    [Theory]
+    [InlineData(SshdConfig, "Include /etc/ssh/sshd_config.d/*.conf\nMatch User mario\n  PasswordAuthentication yes\n")]
+    [InlineData("/etc/ssh/sshd_config.d/60-sftp.conf", "  match Group sftp\n ForceCommand internal-sftp\n")]
+    public void Ssh_key_check_refuses_with_match_blocks(string file, string text)
+    {
+        SshHost();
+        _h.Files["/home/mario/.ssh/authorized_keys"] = Key + "\n";
+        _h.Files["/etc/ssh/sshd_config.d/50-cloud-init.conf"] = "PasswordAuthentication yes\n# Match User nobody\n";
+        Assert.True(Action("ssh-disable-password-auth").Precheck(_h).Ok);
+
+        _h.Files[file] = text;
+        var r = Action("ssh-disable-password-auth").Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains("Match", r.Detail);
+        Assert.Contains(file, r.Detail);
+    }
+
+    [Fact]
+    public void Password_auth_precheck_refuses_when_pam_takes_passwords()
+    {
+        SshHost();
+        _h.Files["/home/mario/.ssh/authorized_keys"] = Key + "\n";
+        Sshd(replace: "kbdinteractiveauthentication", with: "kbdinteractiveauthentication yes");
+
+        var r = Action("ssh-disable-password-auth").Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains("PAM", r.Detail);
     }
 
     [Fact]
@@ -364,7 +409,7 @@ public class ActionTests
         Assert.False(r.Ok);
         Assert.Contains("duplicate", r.Detail);
         Assert.Equal(UbuntuNginx, _h.Files[NginxConf]);
-        Assert.DoesNotContain("systemctl reload nginx", _h.Ran);
+        Assert.Equal(["nginx -t"], _h.Ran);
     }
 
     [Fact]
@@ -599,6 +644,76 @@ public class ActionTests
         Assert.Empty(_h.Ran);
     }
 
+    // ---- torn writes ----
+
+    [Theory]
+    [InlineData("nginx-modern-tls", NginxConf)]
+    [InlineData("waf-enable-blocking", WafConf)]
+    [InlineData("enable-auto-updates", AutoUpgrades)]
+    public void Torn_apply_write_puts_the_original_back(string id, string target)
+    {
+        _h.Files[NginxConf] = UbuntuNginx;
+        _h.Files[WafConf] = Waf;
+        _h.Files[AutoUpgrades] = "APT::Periodic::Unattended-Upgrade \"0\";\n";
+        var original = _h.Files[target];
+
+        var r = Action(id).Apply(new TornWrites(_h, target), Backup);
+
+        Assert.False(r.Ok);
+        Assert.Contains("rimesso il contenuto precedente", r.Detail);
+        Assert.Equal(original, _h.Files[target]);
+        Assert.Empty(_h.Ran);
+    }
+
+    [Fact]
+    public void Torn_apply_write_of_a_new_drop_in_deletes_it()
+    {
+        SshHost();
+
+        var r = Action("ssh-disable-root-login").Apply(new TornWrites(_h, RootDropIn), Backup);
+
+        Assert.False(r.Ok);
+        Assert.False(_h.Files.ContainsKey(RootDropIn));
+        Assert.Empty(_h.Ran);
+    }
+
+    [Fact]
+    public void Torn_rollback_write_keeps_a_file_that_can_be_rolled_back_again()
+    {
+        _h.Files[NginxConf] = UbuntuNginx;
+        var action = Action("nginx-modern-tls");
+        Assert.True(action.Apply(_h, Backup).Ok);
+        var applied = _h.Files[NginxConf];
+        _h.Ran.Clear();
+
+        var r = action.Rollback(new TornWrites(_h, NginxConf), Backup);
+
+        Assert.False(r.Ok);
+        Assert.Equal(applied, _h.Files[NginxConf]);
+        Assert.Empty(_h.Ran);
+
+        Assert.True(action.Rollback(_h, Backup).Ok);
+        Assert.Equal(UbuntuNginx, _h.Files[NginxConf]);
+    }
+
+    [Fact]
+    public void Torn_write_back_after_a_failed_test_falls_back_to_the_original()
+    {
+        _h.Files[NginxConf] = UbuntuNginx;
+        var action = Action("nginx-modern-tls");
+        Assert.True(action.Apply(_h, Backup).Ok);
+        _h.Ran.Clear();
+        _h.Commands["nginx -t"] = new CommandResult(1, "nginx: [emerg] unknown directive");
+
+        // The restore itself goes through; the write-back of the applied content tears.
+        var r = action.Rollback(new TornWrites(_h, NginxConf, skip: 1), Backup);
+
+        Assert.False(r.Ok);
+        Assert.Contains("rimessa in modo incompleto", r.Detail);
+        Assert.Equal(UbuntuNginx, _h.Files[NginxConf]);
+        Assert.Equal(["nginx -t"], _h.Ran);
+    }
+
     // ---- registry ----
 
     [Fact]
@@ -612,6 +727,27 @@ public class ActionTests
         Assert.False(RemediationActions.All.ContainsKey("install-fail2ban"));
     }
 
+    /// <summary>A host whose next write to one file (after <paramref name="skip"/> good ones) stores half the text and throws.</summary>
+    private sealed class TornWrites(FakeHostSystem inner, string target, int skip = 0) : IHostSystem
+    {
+        private int _writes;
+        public string? ReadFile(string path) => inner.ReadFile(path);
+        public void WriteFile(string path, string content)
+        {
+            if (path == target && _writes++ == skip)
+            {
+                inner.WriteFile(path, content[..(content.Length / 2)]);
+                throw new IOException("disco pieno a metà");
+            }
+            inner.WriteFile(path, content);
+        }
+        public bool DeleteFile(string path) => inner.DeleteFile(path);
+        public bool Exists(string path) => inner.Exists(path);
+        public IReadOnlyList<string> ListFiles(string directory) => inner.ListFiles(directory);
+        public void CreateDirectory(string path) => inner.CreateDirectory(path);
+        public CommandResult Run(string program, params string[] args) => inner.Run(program, args);
+    }
+
     /// <summary>A host whose backup folder refuses writes.</summary>
     private sealed class ReadOnlyBackups(FakeHostSystem inner) : IHostSystem
     {
@@ -623,6 +759,7 @@ public class ActionTests
         }
         public bool DeleteFile(string path) => inner.DeleteFile(path);
         public bool Exists(string path) => inner.Exists(path);
+        public IReadOnlyList<string> ListFiles(string directory) => inner.ListFiles(directory);
         public void CreateDirectory(string path) => inner.CreateDirectory(path);
         public CommandResult Run(string program, params string[] args) => inner.Run(program, args);
     }

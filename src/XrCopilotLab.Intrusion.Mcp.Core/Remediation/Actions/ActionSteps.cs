@@ -48,8 +48,36 @@ internal static class ActionSteps
         {
             return Fail($"impossibile salvare la copia di {path}, nulla è stato cambiato: {ex.Message}");
         }
-        h.WriteFile(path, content);
+        if (WriteOrPutBack(h, path, content, h.Exists(b.Absent) ? null : h.ReadFile(b.Copy)) is { } error)
+            return Fail($"scrittura di {path} non riuscita: {error}");
         return Ok($"{path} scritto");
+    }
+
+    /// <summary>
+    /// Writes <paramref name="content"/>; if the write throws (it may have left half a file), puts
+    /// <paramref name="fallback"/> back at once, or deletes the file when the fallback is null (it did not exist).
+    /// Null on success, otherwise what happened.
+    /// </summary>
+    private static string? WriteOrPutBack(IHostSystem h, string path, string content, string? fallback)
+    {
+        try
+        {
+            h.WriteFile(path, content);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                if (fallback is null) h.DeleteFile(path);
+                else h.WriteFile(path, fallback);
+                return $"{ex.Message}; rimesso il contenuto precedente";
+            }
+            catch (Exception again)
+            {
+                return $"{ex.Message}; ATTENZIONE: impossibile rimettere il contenuto precedente ({again.Message}), il file può essere danneggiato: va sistemato a mano";
+            }
+        }
     }
 
     /// <summary>
@@ -59,13 +87,17 @@ internal static class ActionSteps
     /// when the file already matches: an earlier rollback may have stopped before its reload); <paramref name="before"/>
     /// is what the file held when this rollback started, when the rollback wrote or deleted it.
     /// </summary>
-    public static StepResult Restore(IHostSystem h, string backupDir, string path, out bool hadCopy, out (bool Changed, string? Content) before)
+    public static StepResult Restore(IHostSystem h, string backupDir, string path, out bool hadCopy, out (bool Changed, string? Content) before) =>
+        Restore(h, backupDir, path, out hadCopy, out before, out _);
+
+    private static StepResult Restore(IHostSystem h, string backupDir, string path, out bool hadCopy,
+        out (bool Changed, string? Content) before, out string? original)
     {
         var b = new Backup(backupDir, path);
         hadCopy = false;
         before = (false, null);
         var absent = h.Exists(b.Absent);
-        string? original = null;
+        original = null;
         if (!absent && (!h.Exists(b.Ok) || (original = h.ReadFile(b.Copy)) is null))
             return Ok($"nessuna copia di {path}: niente da ripristinare");
 
@@ -85,7 +117,12 @@ internal static class ActionSteps
             h.DeleteFile(path);
             return Ok($"{path} rimosso (prima non c'era)");
         }
-        h.WriteFile(path, original);
+        // A torn write puts back what Apply wrote: its hash still matches, so the rollback can be tried again.
+        if (WriteOrPutBack(h, path, original, current) is { } error)
+        {
+            hadCopy = false;
+            return Fail($"ripristino di {path} non riuscito: {error}");
+        }
         return Ok($"{path} ripristinato dalla copia");
     }
 
@@ -96,15 +133,16 @@ internal static class ActionSteps
     /// </summary>
     public static StepResult RestoreAndReload(IHostSystem h, string backupDir, string path, string[]? test, params string[] units)
     {
-        var restore = Restore(h, backupDir, path, out var hadCopy, out var before);
+        var restore = Restore(h, backupDir, path, out var hadCopy, out var before, out var original);
         if (!restore.Ok || !hadCopy || units.Length == 0) return restore;
         if (test is [var program, .. var args] && before.Changed)
         {
             var check = h.Run(program, args);
             if (check.ExitCode != 0)
             {
-                h.WriteFile(path, before.Content!);
-                return Fail($"{restore.Detail}, ma {string.Join(' ', test)} lo rifiuta ({Short(check.Output)}): rimesso com'era, va controllato a mano");
+                // Back to what the rollback found; if that write tears, the original is better than half a file.
+                var putBack = WriteOrPutBack(h, path, before.Content!, original) is { } error ? "rimessa in modo incompleto: " + error : "rimesso com'era";
+                return Fail($"{restore.Detail}, ma {string.Join(' ', test)} lo rifiuta ({Short(check.Output)}): {putBack}, va controllato a mano");
             }
         }
         var reload = Systemctl(h, "reload", units);

@@ -55,6 +55,7 @@ public sealed class SshSettingAction : IRemediationAction
             var rootMayUseKey = RootWithKey.Contains(Effective(dump.Output, "PermitRootLogin")?.ToLowerInvariant());
             if (AdminKeyProblem(h, dump.Output, rootMayUseKey) is { } problem)
                 return Fail(problem + ": senza password resteresti fuori");
+            if (PamTakesPasswords(dump.Output)) return Fail(PamProblem);
         }
         else if (Is(dump.Output, "PasswordAuthentication", "no") && AdminKeyProblem(h, dump.Output, includeRoot: false) is { } problem)
             return Fail(problem + " (root escluso): le password sono già spente, senza root resteresti fuori");
@@ -86,10 +87,7 @@ public sealed class SshSettingAction : IRemediationAction
         var value = Effective(dump.Output, _option);
         if (!string.Equals(value, "no", StringComparison.OrdinalIgnoreCase))
             return Fail($"sshd -T riporta {_option.ToLowerInvariant()} {value ?? "(assente)"}: un'altra impostazione vince sul file aggiunto");
-        if (_passwords && Is(dump.Output, "UsePAM", "yes")
-            && (Is(dump.Output, "KbdInteractiveAuthentication", "yes") || Is(dump.Output, "ChallengeResponseAuthentication", "yes")))
-            return Fail("le password funzionano ancora tramite PAM (UsePAM yes con KbdInteractiveAuthentication o " +
-                        "ChallengeResponseAuthentication yes): va spento a mano");
+        if (_passwords && PamTakesPasswords(dump.Output)) return Fail(PamProblem);
         if (!Active(h, Units)) return Fail("il servizio SSH non risulta attivo");
         return Ok($"sshd -T riporta {_option.ToLowerInvariant()} no, servizio SSH attivo");
     }
@@ -108,6 +106,13 @@ public sealed class SshSettingAction : IRemediationAction
         return null;
     }
 
+    private const string PamProblem = "le password funzionano ancora tramite PAM (UsePAM yes con KbdInteractiveAuthentication o " +
+                                      "ChallengeResponseAuthentication yes): va spento a mano";
+
+    // Keyboard-interactive through PAM asks for the same password PasswordAuthentication no was meant to stop.
+    private static bool PamTakesPasswords(string dump) =>
+        Is(dump, "UsePAM", "yes") && (Is(dump, "KbdInteractiveAuthentication", "yes") || Is(dump, "ChallengeResponseAuthentication", "yes"));
+
     private static bool Is(string dump, string option, string value) =>
         string.Equals(Effective(dump, option), value, StringComparison.OrdinalIgnoreCase);
 
@@ -118,6 +123,14 @@ public sealed class SshSettingAction : IRemediationAction
     /// </summary>
     private static string? AdminKeyProblem(IHostSystem h, string dump, bool includeRoot)
     {
+        if (!Is(dump, "PubkeyAuthentication", "yes"))
+            return $"sshd non accetta le chiavi (PubkeyAuthentication {Effective(dump, "PubkeyAuthentication") ?? "(assente)"}): va fatto a mano";
+        if (!Is(dump, "AuthenticationMethods", "any"))
+            return $"sshd chiede metodi di accesso particolari (AuthenticationMethods {Effective(dump, "AuthenticationMethods") ?? "(assente)"}): non si può verificare che basti la chiave, va fatto a mano";
+        // sshd -T without -C ignores Match blocks, so what it prints may not be what a given user gets.
+        foreach (var file in new[] { SshdConfig }.Concat(h.ListFiles(DropInDir).Where(f => f.EndsWith(".conf", StringComparison.Ordinal))))
+            if (h.ReadFile(file) is { } text && ActiveLines(text).Any(l => l.Split((char[])[' ', '\t'], 2)[0].Equals("Match", StringComparison.OrdinalIgnoreCase)))
+                return $"{file} contiene blocchi Match: le regole per i singoli utenti non si possono verificare, va fatto a mano";
         if (AccessLists.FirstOrDefault(o => Effective(dump, o) is not null) is { } list)
             return $"sshd limita chi può entrare ({list} {Effective(dump, list)}): non si può verificare che chi ha la chiave sia ammesso, va fatto a mano";
         var files = string.Join(' ', (Effective(dump, "AuthorizedKeysFile") ?? "").Split((char[])[' ', '\t'], StringSplitOptions.RemoveEmptyEntries));
