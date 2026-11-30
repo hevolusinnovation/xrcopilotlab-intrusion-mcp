@@ -11,6 +11,10 @@
     <ProjectReference Include="..\XrCopilotLab.Intrusion.Mcp.Core\XrCopilotLab.Intrusion.Mcp.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="XrCopilotLab.Intrusion.Mcp.Core.Tests" />
+  </ItemGroup>
+
   <ItemGroup Label="MCP server SDK">
     <PackageReference Include="ModelContextProtocol" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" />

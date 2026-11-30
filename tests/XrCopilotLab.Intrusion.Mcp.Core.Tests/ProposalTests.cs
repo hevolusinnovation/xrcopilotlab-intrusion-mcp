@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using XrCopilotLab.Intrusion.Mcp.Core.Fixes;
+using XrCopilotLab.Intrusion.Mcp.Server.Fixes;
 using Xunit;
 
 namespace XrCopilotLab.Intrusion.Mcp.Core.Tests;
@@ -98,8 +99,9 @@ public class ProposalTests
     [Fact]
     public void Generated_id_matches_pattern()
     {
-        Assert.Matches(ProposalLimits.IdPattern, "fix-0123456789ab");
-        Assert.DoesNotMatch(ProposalLimits.IdPattern, "fix-XYZ");
+        var ids = Enumerable.Range(0, 200).Select(_ => ProposalStore.NewId()).ToList();
+        Assert.All(ids, id => Assert.Matches(ProposalLimits.IdPattern, id));
+        Assert.Equal(200, ids.Distinct().Count());
     }
 
     [Fact]

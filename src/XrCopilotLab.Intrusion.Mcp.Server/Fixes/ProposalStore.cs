@@ -49,7 +49,7 @@ public sealed class ProposalStore
 
     public Proposal? Find(string id) => _ledger.Find(id);
 
-    private static string NewId() => "fix-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
+    internal static string NewId() => "fix-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
 
     private void Load()
     {
