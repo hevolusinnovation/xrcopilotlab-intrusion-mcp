@@ -37,6 +37,7 @@ DOMAIN = os.environ.get("PUBLIC_DOMAIN", "").strip().strip("/")
 PAGE_PUBLIC_PORT = os.environ.get("PUBLIC_PAGE_PORT", "8443").strip()
 LOCAL_PAGE_PORT = 8089   # published on this container (localhost:8089): local access to lab-01's page
 LAB_API_KEY = os.environ.get("LAB_API_KEY", "")  # the test key, shown on lab-01's page (test mode only)
+LAB_PROPOSE_KEY = os.environ.get("LAB_PROPOSE_KEY", "")  # the propose key (may also propose fixes), shown next to it
 ID_DIR = "/root/tunnels"        # one tunnel id per account: a tunnel belongs to the account that created it
 LEGACY_ID_FILE = "/root/tunnel-id"
 TOKEN_DIR = "/root/DevTunnels"  # devtunnel's login cache (it runs from /root)
@@ -284,9 +285,10 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 return self._send(200, dict(state))
         if self.path == "/key":
-            # The test key, for lab-01's page to show and copy (test mode only). Reachable through lab-01's own nginx,
-            # which only the page's visitors reach; a real server has no tunnel container and keeps only the hash.
-            return self._send(200, {"key": LAB_API_KEY})
+            # The test key and the propose key, for lab-01's page to show and copy (test mode only). Reachable through
+            # lab-01's own nginx, which only the page's visitors reach; a real server has no tunnel container and keeps
+            # only the hashes.
+            return self._send(200, {"key": LAB_API_KEY, "proposeKey": LAB_PROPOSE_KEY or None})
         if self.path == "/check":
             return self._check()
         return self._send(404, {"error": "not found"})

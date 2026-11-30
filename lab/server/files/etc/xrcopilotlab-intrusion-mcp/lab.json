@@ -4,6 +4,7 @@
   "demoVpnUsers": ["anna-portatile"],
   "demo": [
     "The account operatore (sudo) logs in over SSH with a password the lab's scenarios guess",
+    "operatore also has an SSH key (lab-admin), so the approved fix that turns SSH passwords off can be tried without locking anyone out",
     "A test site, with a contact form and /admin/ behind a password the lab's scenarios guess",
     "fail2ban and the rate limits are shortened so that the scenarios trigger them in seconds"
   ]

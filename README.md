@@ -37,6 +37,7 @@ flowchart LR
 | See what it does in two minutes | [A two-minute tour](#a-two-minute-tour) |
 | Understand how it works | [The big picture](#the-big-picture) and [How it works](#how-it-works-architecture) |
 | Try it on your laptop, with real attacks | [Quick start: the lab](#quick-start-the-lab-on-your-laptop) |
+| Let Claude Desktop (or another AI) propose fixes, and decide them yourself on the server | [Fixes: propose over MCP, decide over SSH](#fixes-propose-over-mcp-decide-over-ssh) and [Connect Claude Desktop](#connect-claude-desktop) |
 | Know how it protects the AI (the agent that reads the logs, and the customer's own chatbot) | [Protecting the AI agent](#protecting-the-ai-agent-prompt-injection-through-the-logs) and [guarding the customer's own AI](#guarding-the-customers-own-ai) |
 | Install it on a customer's server, **directly** or **in Docker** (a VPS, a mini PC) | [Two ways to install](#two-ways-to-install-directly-or-in-docker), then [directly](#install-the-toolkit-on-a-customers-server) or [in Docker](#install-in-docker-a-vps-a-mini-pc) |
 | Give the customer's people a VPN | [The VPN](#the-vpn-step-by-step-the-customers-administrator); for the customer, in Italian: [docs/guida-vpn.md](docs/guida-vpn.md) |
@@ -53,6 +54,8 @@ flowchart LR
 - [How it works (architecture)](#how-it-works-architecture)
 - [Protecting the AI agent: prompt injection through the logs](#protecting-the-ai-agent-prompt-injection-through-the-logs)
   and [guarding the customer's own AI](#guarding-the-customers-own-ai)
+- [Fixes: propose over MCP, decide over SSH](#fixes-propose-over-mcp-decide-over-ssh) and
+  [connect Claude Desktop](#connect-claude-desktop)
 - [What it reads: the security packages](#what-it-reads-the-security-packages)
   ([the host audit](#the-host-audit-what-the-logs-do-not-show), [what could come next](#more-guardians-what-could-come-next), [full analysis](docs/security-tools.md))
 - [The test console (Docker lab)](#the-test-console-docker-lab)
@@ -143,7 +146,9 @@ flowchart TB
 
 The toolkit never bans, blocks or changes anything on its own: the guardians do the blocking, and every fix it
 proposes is a command for a person to run. The agent can **propose** (revoke a VPN key, close a port); a person
-**decides**.
+**decides**. With `--with remediation` an AI can also send a fix from a short catalogue; a person approves it on the
+server with `xrc-remediate`, and only then a separate root program applies it, checks it and can put it back (see
+[Fixes](#fixes-propose-over-mcp-decide-over-ssh)).
 
 ### One night in the lab, in numbers
 
@@ -234,6 +239,8 @@ Then open:
 
 Start with **La notte completa** (about four minutes) and watch the page. `make down` stops the lab; `make lab-reset`
 deletes everything. All the commands: [Commands (make)](#commands-make). What runs inside: [The test console](#the-test-console-docker-lab).
+To have an AI propose a fix and decide it yourself on the test server (approve, confirm, or let it roll back):
+[lab/README.md › Approved fixes](lab/README.md#approved-fixes-the-demo).
 
 ## Quick start: a customer's server
 
@@ -311,10 +318,14 @@ flowchart TB
       GEO[Geolocation<br/>DB-IP Lite, offline]
       PST[Posture checks<br/>configuration, host audit and hardening<br/>vs. attacks: what to fix]
       ADV[Advice inbox<br/>approved in the SOC, shown never applied<br/>checked against the host: still open or fixed]
-      API[REST /api · MCP /mcp · monitoring page<br/>X-API-Key]
+      FIX[Proposed fixes<br/>stored and shown, never applied here<br/>status from the executor's decisions]
+      API[REST /api · MCP /mcp · monitoring page<br/>X-API-Key, roles query and propose]
     end
+    REM[Executor, opt-in: xrc-remediate<br/>root, started by a person over SSH<br/>catalogue fixes only, sandbox, no network<br/>check · apply · verify · roll back<br/>10-minute rollback timer for lockout fixes]
   end
   XRC[XRCopilotLab agent]
+  MCPC[Claude Desktop or another MCP client<br/>key with the propose role]
+  SSHADM[The customer's administrator<br/>over SSH]
   CUST[The customer<br/>monitoring page]
 
   ATK --> SSHD & NGINX & FW
@@ -332,6 +343,13 @@ flowchart TB
   AUD -->|state file, no secret| PST
   PST --> ADV --> API
   XRC -->|POST /api/advice<br/>after a person's yes| ADV
+  MCPC -->|intrusion_propose_fix<br/>POST /api/fixes| API
+  API --> FIX
+  FIX -->|proposals.json, read only| REM
+  SSHADM -->|sudo xrc-remediate<br/>approve · reject · confirm · undo| REM
+  REM -->|drop-in, sshd -t, reload| SSHD
+  REM -->|nginx -t, reload| NGINX
+  REM -->|decisions.json| FIX
   API -->|customer's domain or test tunnel<br/>HTTPS, X-API-Key| XRC
   API -->|HTTPS, password, internal network| CUST
 ```
@@ -370,8 +388,14 @@ In order:
    each device with its own key. The customer adds and revokes the users (`xrc-vpn`); the toolkit only reads who is
    connected and from where, and warns when a key connects from an unexpected country or has not been used for months.
 
-Nothing is installed on the server unless asked (`install.sh --with …`), and nothing ever blocks traffic on the
-toolkit's initiative.
+7. **Fixes** (optional, `--with remediation`): a client with a `propose` key (Claude Desktop, XRCopilotLab) sends a
+   proposal from a closed catalogue, or a free recommendation; the toolkit only stores it and shows it. A person on the
+   server reads it (`xrc-remediate status`) and approves it; only then a separate root program applies it in a
+   sandbox with no network, checks the configuration the service really uses, and puts things back by itself if the
+   person cannot get in afterwards (see [Fixes](#fixes-propose-over-mcp-decide-over-ssh)).
+
+Nothing is installed on the server unless asked (`install.sh --with …`), nothing ever blocks traffic on the
+toolkit's initiative, and nothing on the server changes unless a person approves it there.
 
 ---
 
@@ -495,6 +519,183 @@ Ollama: `OLLAMA_HOST=127.0.0.1`) or to put it behind the VPN, and the command wh
 findings: `ai-probes` (Low: someone looked for AI services) and `ai-prompt-injection` (Medium: someone wrote
 instructions for an AI; never let a chatbot or an agent that reads what visitors send start an action without a
 person's approval).
+
+---
+
+## Fixes: propose over MCP, decide over SSH
+
+**In plain words:** an AI (Claude Desktop, the XRCopilotLab agent) can look at the server and **propose** a fix: "turn
+off SSH passwords", "make the web firewall block". The toolkit only **stores** the proposal and shows it. A **person**
+then logs in to the server over SSH, reads it, and says yes or no with one command. Only after that yes does a small
+root program apply the fix, check that it worked, and put everything back by itself if the person cannot get in
+afterwards.
+
+```mermaid
+flowchart LR
+  AI["Claude Desktop or XRCopilotLab<br/>key with the propose role"] -->|"intrusion_propose_fix<br/>POST /api/fixes"| T[Toolkit<br/>stores the proposal<br/>changes nothing]
+  T --> PAGE[Monitoring page<br/>protected tab, read only]
+  T -->|proposals.json| X
+  ADM[A person on the server<br/>over SSH] -->|"sudo xrc-remediate status<br/>approve · reject · confirm · undo"| X[Executor, root<br/>catalogue fixes only<br/>sandbox, no network]
+  X -->|"check · apply · verify<br/>roll back"| H[sshd · nginx · ModSecurity · apt]
+  X -->|decisions.json| T
+```
+
+Why it is built this way:
+
+- **Proposing is not deciding.** No key, API, MCP tool or page button can approve, reject, confirm or undo: there is no
+  such role. An AI fooled by text an attacker wrote in the logs can at most add a proposal, which a person reads before
+  anything happens.
+- **Two owners, two files.** The web service (no privileges, read-only system) writes only the proposals, in its
+  state folder (`/var/lib/xrcopilotlab-intrusion-mcp/proposals.json`). Only the root executor writes the decisions and
+  their outcome (`/var/lib/xrcopilotlab-remediation/decisions.json`, readable by the toolkit's group). A proposal the web
+  service calls "approved" would count for nothing: the executor's file is the only truth.
+- **Received text is never run.** The executor takes the action from the catalogue compiled into the program, by its
+  id, and checks the proposal id (`fix-` and 12 hex digits) before using it. A proposal's title, reason or command are
+  shown, marked as outside text, and never executed: every step is C# code or a fixed program with fixed arguments
+  (`sshd -t`, `nginx -t`, `systemctl reload`). No `bash -c`, no command built from what was received.
+- **Opt-in.** The executor exists only with `install.sh --with remediation`. Without it, proposals are still stored
+  and shown, with the commands a person can run by hand.
+
+### The catalogue
+
+The only actions the executor can apply. Nothing else can be proposed as an action; anything else is a free
+recommendation (text and an optional command) that a person follows by hand.
+
+| Action | Fixes the finding | Risk | What it does / how it goes back |
+|---|---|---|---|
+| `enable-auto-updates` | `updates-auto-off` | low | Writes `/etc/apt/apt.conf.d/20auto-upgrades` (nightly security updates), **only if `unattended-upgrades` is already installed**; checked with `apt-config dump` / puts the previous file back |
+| `install-fail2ban` | `fail2ban-missing` | low | **Manual only**: it needs the network and a package, so the executor refuses it and shows `sudo ./install.sh --with fail2ban` |
+| `ssh-disable-root-login` | `ssh-root-login` | lockout | A drop-in of its own, `/etc/ssh/sshd_config.d/05-xrc-ssh-disable-root-login.conf` (`PermitRootLogin no`), `sshd -t`, reload; checked with `sshd -T` / removes the drop-in and reloads. The main `sshd_config` is never edited |
+| `ssh-disable-password-auth` | `ssh-password-auth` | lockout | The same with `PasswordAuthentication no`. **Before** it starts, it wants proof that a member of the `sudo` group (or root, if root may log in with a key) has a usable key in `authorized_keys`, and refuses when it cannot tell (`Match` blocks, `AllowUsers`, keys from a command, PAM still asking for passwords) |
+| `nginx-modern-tls` | `tls-old-protocols` | lockout | `ssl_protocols TLSv1.2 TLSv1.3;` at `http` level in `/etc/nginx/nginx.conf`, `nginx -t`, reload; checked with `nginx -T` (a site that sets old protocols itself fails the check: the change goes back and that file is left to a person) / puts the copy back |
+| `waf-enable-blocking` | `waf-detection-only` | lockout | `SecRuleEngine On` instead of `DetectionOnly` in `/etc/modsecurity/xrcopilotlab/main.conf`, `nginx -t`, reload. The toolkit's own API stays outside the WAF / `DetectionOnly` again |
+
+Left out on purpose: anything on UFW or iptables, Docker, user accounts and their SSH keys, and anything that installs
+a package (the executor has no network). `xrc-remediate catalog`, `intrusion_fix_catalog` and
+`GET /api/fixes/catalog` list the same actions, each with the equivalent commands for a person who prefers to do it by
+hand.
+
+### From proposal to done
+
+```mermaid
+stateDiagram-v2
+  state "awaiting-confirm" as awaiting
+  state "rolled-back" as rolledback
+  [*] --> proposed: intrusion_propose_fix
+  proposed --> rejected: xrc-remediate reject
+  proposed --> expired: 7 days, nobody decided
+  proposed --> applying: xrc-remediate approve, precheck passed
+  applying --> done: low risk, applied and verified
+  applying --> awaiting: lockout risk, applied and verified
+  applying --> failed: apply or verify failed, put back at once
+  awaiting --> done: xrc-remediate confirm, from a NEW SSH session
+  awaiting --> rolledback: 10 minutes, no confirm
+  done --> undone: xrc-remediate undo
+```
+
+A precheck that fails (no usable SSH key, `unattended-upgrades` not installed, a configuration the action cannot
+read safely) changes nothing and records nothing: the proposal stays `proposed`, and the message says why.
+
+A free recommendation (`kind: advice`, and the advice sent by the SOC with `POST /api/advice`) goes from `proposed`
+(`received`) to `done` when the person says so: `xrc-remediate done <id>`. Its `verification` (`open`, `fixed`,
+`unknown`) is read from the host, as for the advice.
+
+**On the server**, as root (the script asks for `sudo` by itself):
+
+```bash
+sudo xrc-remediate status          # every proposal: first what the catalogue says it does and risks, then the reason
+                                   #   the proposer gave, marked as outside text
+sudo xrc-remediate show fix-1a2b3c4d5e6f      # one proposal, with the equivalent manual commands
+sudo xrc-remediate approve fix-1a2b3c4d5e6f   # asks "Procedo? [s/N]", then check, apply, verify
+sudo xrc-remediate confirm fix-1a2b3c4d5e6f   # lockout fixes: from a NEW SSH session, within 10 minutes
+sudo xrc-remediate reject fix-1a2b3c4d5e6f    # no
+sudo xrc-remediate undo fix-1a2b3c4d5e6f      # go back on an applied fix, on purpose (asks first)
+sudo xrc-remediate done fix-1a2b3c4d5e6f      # a free recommendation was followed by hand
+sudo xrc-remediate catalog                    # every action the executor knows
+```
+
+**The 10-minute rule.** A `lockout` fix can cut you off: a key that does not work after all, a site that no longer
+answers. So, for those fixes, `approve`:
+
+1. writes `applying` in the decisions, then **arms a rollback timer first** (a transient systemd timer, 10 minutes),
+   and only then touches the server: if the SSH session drops half-way, the timer still puts everything back;
+2. applies the change, tests it (`sshd -t`, `nginx -t`), reloads the service and **verifies the configuration the
+   service really uses** (`sshd -T`, `nginx -T`, the WAF's file), plus that the service is active. A failed check puts
+   everything back at once (`failed`);
+3. prints: *"Apri una NUOVA sessione SSH e lancia `xrc-remediate confirm <id>`. Se non ci riesci, fra 10 minuti torna
+   tutto com'era."*
+
+Confirm from a **new** SSH session, not the one you approved from: an open session survives an SSH change, a new login
+proves you can still get in. If nobody confirms within 10 minutes, the timer puts the previous files back, reloads the
+service and records `rolled-back`. After every decision the host audit (when installed) runs again, so posture and page
+catch up soon after.
+
+**What the executor never does:** run text it received; touch anything outside its catalogue; reach the network (it
+runs in a `systemd-run` sandbox with `PrivateNetwork=yes`, a read-only system and only `sshd_config.d`, nginx, the
+ModSecurity folder, `apt.conf.d`, the nginx and ModSecurity logs and its own state folder writable); install packages; edit the main
+`sshd_config`; switch UFW on; act without a person (nothing starts it but `xrc-remediate`, and the rollback timer it
+arms itself, which can only put things back).
+
+**Where it works:** in `Server:Mode=logs`, a server with its executor. In `simulated` mode proposals are stored and
+listed but no executor runs; on a `collector` the proposal tools and endpoints answer that they are not available.
+In [Docker](#install-in-docker-a-vps-a-mini-pc) the executor changes the container, not the host: see its limits.
+
+**On the page** the proposals are in the password-protected tab (*Da sistemare*), never on the public map: what each
+will do, its risk, the proposer's reason, its status, and the command to copy (`sudo xrc-remediate approve <id>`, or the
+manual commands); a fix waiting for its confirmation shows how long is left. The page has no button to decide.
+
+## Connect Claude Desktop
+
+Claude Desktop reaches the toolkit's `/mcp` through the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge,
+which adds the `X-API-Key` header (Claude Desktop's own remote connectors send OAuth or `Authorization: Bearer`, which
+the toolkit does not accept). It needs Node.js on the computer. Checked with `mcp-remote` 0.17.2: run
+`npx mcp-remote --help` and its README if a later version changes the flags.
+
+**1. A key with the `propose` role** (it can read and propose, never decide). Make one with at least 24 characters,
+for example `openssl rand -hex 24`, and store only its SHA-256 on the server:
+
+- **Docker** (and the lab): `INTRUSION_MCP_PROPOSE_KEY` in `server.env` (the lab makes `LAB_PROPOSE_KEY` by itself and
+  shows it on lab-01's page).
+- **Direct install**, on the server:
+
+  ```bash
+  read -rs -p "propose key: " KEY; echo
+  printf 'ApiKeys__Keys__1__Id=propose\nApiKeys__Keys__1__Hash=%s\nApiKeys__Keys__1__Roles__0=propose\n' \
+    "$(printf '%s' "$KEY" | sha256sum | cut -d' ' -f1)" | sudo tee -a /etc/xrcopilotlab-intrusion-mcp/env >/dev/null
+  sudo systemctl restart xrcopilotlab-intrusion-mcp
+  ```
+
+  (`install.sh --new-key` rewrites that file with the main key only: add these lines again after it.)
+
+A key used only to read (XRCopilotLab's) needs nothing of this: `query` is the default.
+
+**2. Claude Desktop's configuration**, `claude_desktop_config.json` (Settings › Developer › Edit Config; on macOS
+`~/Library/Application Support/Claude/`, on Windows `%APPDATA%\Claude\`):
+
+```json
+{
+  "mcpServers": {
+    "intrusion": {
+      "command": "npx",
+      "args": [
+        "-y", "mcp-remote",
+        "https://guardiano.cliente.it/intrusion-mcp/mcp",
+        "--header", "X-API-Key:${INTRUSION_PROPOSE_KEY}"
+      ],
+      "env": { "INTRUSION_PROPOSE_KEY": "<the propose key>" }
+    }
+  }
+}
+```
+
+No spaces around the `:` in `X-API-Key:${…}` (some clients split arguments on spaces). To keep the key out of the
+process list too, put it in a file (`X-API-Key: <the propose key>`, one header per line) and pass
+`"--header-file", "/path/to/headers.txt"` instead of `--header`. For the lab, the address is the Dev Tunnel's
+`https://<id>-8091.<region>.devtunnels.ms/mcp` and the key is `LAB_PROPOSE_KEY`.
+
+**3. Restart Claude Desktop** and ask, for example, *"What should we fix on the server first? Propose the fixes you
+can."* Claude calls `intrusion_posture` and `intrusion_fix_catalog`, then `intrusion_propose_fix`, and tells you the
+command to run on the server. Nothing has changed until a person runs `sudo xrc-remediate approve <id>` there.
 
 ---
 
@@ -864,7 +1065,7 @@ Options: `--new-key` (replace the key), `--no-start` (install without starting, 
 `--with` to install the security packages the server does not have yet:
 
 ```bash
-sudo ./install.sh --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,audit   # any of them, in any order
+sudo ./install.sh --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,audit,remediation   # any of them, in any order
 ```
 
 | Package | What `--with` does (and does again, the same way, on every run) |
@@ -874,9 +1075,9 @@ sudo ./install.sh --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,
 | `suricata` | Installs Suricata 8 from the OISF repository (Ubuntu's 7.0 is out of support) as an **IDS**: it watches, it never drops traffic. Downloads the ET Open rules and updates them every night (timer `xrcopilotlab-suricata-update`); listens on the interface of the default route, or without one on the first interface with an address (`SURICATA_INTERFACE=…` to choose another); puts the server's own addresses in `HOME_NET`, without which most rules never fire on a public server; writes **only alerts** to `eve.json` (the package default logs every connection, DNS query and TLS handshake in the same file); rotates the logs every day for a week; lets the toolkit read them. The OISF repository is added by hand, with its keys checked by fingerprint: `add-apt-repository` depends on Launchpad's API, which can fail for hours |
 | `falco` | Installs Falco from its own repository with the **modern eBPF probe** (no kernel module, no compiler, nothing to rebuild at a kernel upgrade). Writes alerts as JSON to `/var/log/falco/events.json` (readable by the group `adm`, rotated daily for a week), adds to each alert the SSH client address, the `sudo` user and the process tree (so the toolkit can tie it to the attacker), and adds three rules Falco has not got for a plain server: **SSH key added**, **account created or changed**, **crypto miner started**. It watches; it never kills a process |
 | `modsecurity` | Needs nginx. Installs the ModSecurity v3 nginx module and the OWASP Core Rule Set, in **detection only** (`SecRuleEngine DetectionOnly`): it reads every request, bodies included, and writes the ones the CRS would block to `/var/log/modsecurity/audit.json` (JSON, readable by `adm`, rotated with `copytruncate`), but blocks nothing. Switched on for every site with one file in `conf.d` (a site with `modsecurity off;` stays off); the toolkit's own API and the monitoring page are excluded. `nginx -t` is run before and after: if it fails, the file is removed and nginx is left untouched. The package's own rule loader uses a directive ModSecurity v3 rejects, so the CRS files are included one by one. It also adds `/etc/modsecurity/xrcopilotlab/ai.conf`: three rules (ids 200101-200103) for text written to take over an AI in a request body or query string, see [Guarding the customer's own AI](#guarding-the-customers-own-ai) |
-
 | `wireguard` | Installs WireGuard, `qrencode` (QR codes for the phone app) and the command **`xrc-vpn`**, with which **the customer** manages the users: no user is created by the script, nor ever by Hevolus. The server's key is made at the **first start** (`xrcopilotlab-vpn-init`), never during the install, so an image built with `--no-start` does not give every customer the same key. The VPN (interface `wgxrc`, UDP 51820, networks `10.88.0.0/24` and an IPv6 ULA /64) reaches **only the internal network** (the one of the default route, printed at the end of the install, or `VPN_LAN`; IPv4 and IPv6) and the sites behind routers, never the internet through this server. With `VPN_LAN=none` it is a central server (a VPS) that connects the sites. Creates the group `vpn-admin`, whose members may run `xrc-vpn` (and nothing else) through `sudo` with their own password. Every minute it writes who is connected for the toolkit, without any key. UFW is not touched: if it is on, the script prints the rule to add |
 | `audit` | Installs nothing from outside: the command **`xrc-audit`** and a timer that starts the toolkit's own program as root every 15 minutes, read-only and with no network ([the host audit](#the-host-audit-what-the-logs-do-not-show)). The first run takes the baseline; what changes later is shown in "what to fix" until the customer accepts it (`xrc-audit accept`). Every run also reads how the host is kept (security updates, UFW's rules, nginx's certificates, Docker's containers), from files only. Not for the Docker install: in a container it would audit the container, not the host |
+| `remediation` | Installs nothing from outside: the command **`xrc-remediate`** and its state folder `/var/lib/xrcopilotlab-remediation` (root, readable by the toolkit's group). Nothing runs by itself: a person on the server approves or rejects the fixes proposed over MCP or REST, and the executor applies only the fixes of its compiled catalogue, in a sandbox with no network, with a 10-minute rollback for the fixes that could lock someone out ([Fixes](#fixes-propose-over-mcp-decide-over-ssh)). Without it, proposals are still stored and shown, with the commands to run by hand |
 
 **Suricata needs memory:** about 1.5 GB with all the ET Open rules (measured in the lab). Install it on servers with
 4 GB or more, or trim the rules first (`/etc/suricata/disable.conf`, then `suricata-update`).
@@ -1074,6 +1275,9 @@ curl -s http://127.0.0.1:8470/healthz
 
 # 5. the VPN's users, added by the customer, as on any server
 docker exec -it xrc-server xrc-vpn add mario-telefono
+
+# 6. a proposed fix: read it and decide, inside the container (see the limits below)
+docker exec -it xrc-server xrc-remediate status
 ```
 
 **At every start** the container runs `install.sh --no-start` again, before systemd. It makes what is missing and
@@ -1081,6 +1285,8 @@ keeps the rest:
 
 - **API key:** its SHA-256 from `INTRUSION_MCP_API_KEY` (or `INTRUSION_MCP_API_KEY_HASH`). Give it once, then remove
   it from `server.env`.
+- **Propose key** (optional): the SHA-256 of `INTRUSION_MCP_PROPOSE_KEY`, a second key with the `propose` role for a
+  client such as [Claude Desktop](#connect-claude-desktop) (`ApiKeys__Keys__1__*`). Given once is enough, like the first.
 - **Monitoring page:** password (`DASHBOARD_PASSWORD`, or generated and printed once), certificate and its own key.
 - **CrowdSec:** registered with its local API, and with the central API when online.
 - **Suricata:** listens on the host's interface with the default route (`SURICATA_INTERFACE` to choose), with the
@@ -1094,13 +1300,13 @@ keeps the rest:
 
 | Volume | What is in it |
 |---|---|
-| `etc` | The key's SHA-256, the page's key hash, the public address |
+| `etc` | The keys' SHA-256 (the main key, the propose key), the page's key hash, the public address |
 | `dashboard` | The page's password (hash), certificate, key |
 | `sites` | nginx's sites: put the customer's sites here, ModSecurity watches them |
 | `vpn`, `wireguard` | The VPN: its key, its settings, its users (public keys only) |
 | `crowdsec-etc`, `crowdsec-data` | CrowdSec's configuration, credentials and decisions |
 | `fail2ban` | fail2ban's bans and history |
-| `state` | The toolkit's state (the advice approved in the SOC process) |
+| `state` | The toolkit's state (the advice approved in the SOC process, the proposed fixes) |
 | `logs` | The guardians' logs: the attacks' history the toolkit reads |
 
 **Update:** with the new version of the repository, `docker compose -f deploy/docker/compose.yml up -d --build`. The
@@ -1115,6 +1321,11 @@ too, keys and VPN users included: this cannot be undone.
   host's processes. For Falco on the host, install directly.
 - **SSH and the firewall are the host's.** The container reads their logs and bans on the host's network, but it does
   not configure the host's sshd or UFW: the posture says what to change, you change it on the host.
+- **Fixes** (`xrc-remediate` is in the image) change the container, not the host. The nginx fixes
+  (`nginx-modern-tls`, `waf-enable-blocking`) work on the container's nginx; the SSH fixes are refused (the container
+  has no sshd and the host's `/etc/ssh` is mounted read-only), and so is `enable-auto-updates` (no
+  `unattended-upgrades` in the image): make those changes on the host. An applied fix and its decision last until the
+  container is recreated: an update or a rebuild goes back to the image's nginx, and the proposal shows as open again.
 - **The guardians' versions** on the page are the container's (Ubuntu 24.04's packages), whatever the host runs.
 - **`privileged: true`** is needed by systemd, iptables (bans, VPN routing) and Falco's probe. The container is the
   host's guardian: treat it as part of the host.
@@ -1232,7 +1443,7 @@ https://<id>-8093.<region>.devtunnels.ms/       monitoring page (map and attacks
 
 | Command | What it does |
 |---|---|
-| `make up` | Builds and starts the lab; console on http://localhost:8090 (creates `lab/.env` with the lab key the first time) |
+| `make up` | Builds and starts the lab; console on http://localhost:8090 (creates `lab/.env` with the lab key and the propose key the first time) |
 | `make down` | Stops the lab; keeps the tunnel login (same public address next time) |
 | `make lab-build` | Builds the lab images without starting them |
 | `make lab-restart` | Stops and starts again, rebuilding what changed |
@@ -1255,7 +1466,9 @@ More on the lab (how the firewall logs are produced, what the lab found in the p
 
 ## Tools
 
-These are the **agent's tools**: what XRCopilotLab can ask. All tools are read-only (`readOnlyHint: true`). Every answer carries `simulated` and the geolocation attribution;
+These are the **agent's tools**: what XRCopilotLab can ask. All tools are read-only (`readOnlyHint: true`) but
+`intrusion_propose_fix`, which stores a proposal and changes nothing on the host (it needs a key with the `propose`
+role, see [Fixes](#fixes-propose-over-mcp-decide-over-ssh)). Every answer carries `simulated` and the geolocation attribution;
 those that can carry the attackers' text (attempts, ip detail, suspicious logins, summary, host activity) also carry
 `untrusted`: which fields are that text, and a note for the AI (see
 [Protecting the AI agent](#protecting-the-ai-agent-prompt-injection-through-the-logs)). The MCP server sends the same
@@ -1276,10 +1489,16 @@ The period is the last 24 hours by default (`hours`, max 720), or `since`/`until
 | `intrusion_audit` | The host itself, from the audit (`--with audit`): the accounts that can log in or become root, every SSH key that opens the host (fingerprint, file, date), what starts by itself that no package owns, the programs running from where none belongs, each marked `new` or `changed` since the baseline the customer accepted; what the audit could not read (`notRead`); how the host is kept (`hardening`: the security updates that wait, UFW's default and rules, the certificates nginx shows, the running containers and what they may do to the host); and the findings of the areas `integrity` and `hardening`. No password hash and no key is ever returned. |
 | `intrusion_posture` | Checks of the configuration against the attacks of the period: `lab-image` first on the Docker lab's test server (see [the test console](#the-test-console-docker-lab)), then incidents (someone got in), then SSH with passwords, services, industrial ports and AI services (Ollama, vector databases) open to the network, someone looking for AI services or writing instructions for an AI, a slow brute force nobody banned, no web firewall, guardians stopped, old rules, VPN users connected from an unexpected country or silent for 60 days, a VPN with no public address. Each finding has a severity, the evidence, a recommendation and — when this package can do it — the command that fixes it. Nothing is applied: it is the material for a security plan. |
 | `intrusion_advice` | The advice a person approved in the SOC process and sent back to this server (`POST /api/advice`), newest first, each **checked against the host as it is now**: `verification` is `open` (the finding is still there: not applied yet), `fixed` (the finding is gone) or `unknown` (an attack or an incident, which no configuration check can close), with the evidence. The toolkit shows the advice and never applies it. |
+| `intrusion_fix_catalog` | The only fixes a person can have applied here: each action's id, what it does, the posture checks it fixes, its risk (`Low`, or `Lockout`: it can cut someone off), its level, how to undo it, and whether it is manual only (then with the commands to run); `executorInstalled` says whether `xrc-remediate` is on the server. |
+| `intrusion_fixes` | Every fix in one list, newest first: the proposals and the SOC's advice, each with its status (`proposed`, `applying`, `awaiting-confirm`, `done`, `failed`, `rolled-back`, `undone`, `rejected`, `expired`), what the executor said, the command a person runs on the server to decide it (`decideCommand`), and `verification` (`open`, `fixed`, `unknown`) read from the host now. Filter: `hours`. |
+| `intrusion_propose_fix` | **Writes; needs the `propose` role.** Proposes a catalogue action (`kind: action`, `actionId`, `findingId`, `severity`, `reason`) or a free recommendation (`kind: advice`, `title`, `recommendation`, optional `command`). Answers with the id, the status `proposed` and the line to run on the server, `sudo xrc-remediate approve <id>`. Nothing changes on the host. The same action proposed again while still open returns the existing proposal. |
 
 REST, same parameters as query strings: `GET /api/status`, `/api/banned?jail=`, `/api/attempts?hours=&jail=&attackType=&country=&top=`,
 `/api/ips/{ip}?hours=`, `/api/suspicious-logins?hours=`, `/api/summary?hours=&top=`, `/api/host-activity?hours=&attackType=&unlinkedOnly=`,
-`/api/guardians`, `/api/vpn`, `/api/audit`, `/api/posture?hours=`, `/api/advice?hours=`.
+`/api/guardians`, `/api/vpn`, `/api/audit`, `/api/posture?hours=`, `/api/advice?hours=`, `/api/fixes?hours=`,
+`/api/fixes/catalog`, `/api/fixes/{id}`; and `POST /api/fixes` (role `propose`, the same fields as
+`intrusion_propose_fix` in a JSON body, `severity` required: 201 created, 200 the same action already open, 400 invalid, 403 without the
+role, 413 over 16 KB).
 
 ### Attack types
 
@@ -1400,6 +1619,19 @@ lowercase); a second key for a rotation goes in `ApiKeys:Keys:n:Hash`. The key i
 in the query string, so it never ends up in the MCP server's address. `/healthz` answers 503 while no key is
 configured; `/livez` answers when the process is up. 120 calls per minute per key.
 
+**Roles.** A key in `ApiKeys:Keys:n` may carry `Roles` (`ApiKeys:Keys:n:Roles:0`):
+
+| Role | What the key may do |
+|---|---|
+| `query` | Read `/api` and `/mcp`, and send approved advice with `POST /api/advice`. The **default**: a key without `Roles` (and the main key, `ApiKeys:Hash`) has this role only, so no existing configuration changes meaning |
+| `propose` | Also propose fixes: `intrusion_propose_fix`, `POST /api/fixes`. It implies `query` |
+
+There is **no role to approve**: no key, API, MCP tool or page button can approve, reject, confirm or undo a fix; only
+a person on the server can, with `xrc-remediate`. An unknown role stops the server at start, so a typo never grants or
+drops a permission. As environment variables (what `INTRUSION_MCP_PROPOSE_KEY` writes in Docker):
+`ApiKeys__Keys__1__Id=propose`, `ApiKeys__Keys__1__Hash=<sha256>`, `ApiKeys__Keys__1__Roles__0=propose`. A proposal
+records the key's id as its source (`mcp:propose`, `api:propose`).
+
 ---
 
 ## Configuration
@@ -1408,6 +1640,11 @@ configured; `/livez` answers when the process is up. 120 calls per minute per ke
 |---|---|---|
 | `Server:Mode` | `logs` | `logs` or `simulated`; `collector` and `agent` are [experimental](#a-server-nobody-can-call-collector-and-agent-experimental) |
 | `ApiKeys:Hash` | — | SHA-256 of the key |
+| `ApiKeys:Keys:n:Hash`, `:Id`, `:Roles` | — | Further keys; `Roles` is `query` (default) or `propose` (see [Authentication](#authentication)) |
+| `Remediation:ProposalsPath` | `proposals.json` in the service's state folder | Where the proposed fixes are kept (`/var/lib/xrcopilotlab-intrusion-mcp/proposals.json` on a server). Written only by the web service; the executor reads it |
+| `Remediation:DecisionsPath` | `/var/lib/xrcopilotlab-remediation/decisions.json` | The executor's decisions and outcomes. Read only by the web service: only the root executor writes it |
+| `Remediation:ExecutorPath` | `/usr/local/sbin/xrc-remediate` | Its presence is what `executorInstalled` reports |
+| `Remediation:MaxItems` | 500 | How many proposals are kept; past it the oldest go first |
 | `Logs:Fail2banFiles` | `/var/log/fail2ban.log*` | fail2ban logs; `*` takes the rotated copies, `.gz` included |
 | `Logs:AuthFiles` | `/var/log/auth.log*` | sshd logs (`/var/log/secure*` on RHEL) |
 | `Logs:FirewallFiles` | `/var/log/ufw.log*` | UFW logs (`ufw logging low` or higher) |
@@ -1518,6 +1755,7 @@ committed (it holds the keys). Change it, then `make lab-restart`.
 | Variable | Example | What it is, in plain words | When to change it |
 |---|---|---|---|
 | `LAB_API_KEY` | `lab-key-7f3c…` (made by `make up`) | The **test key**: the password XRCopilotLab sends in the `X-API-Key` header to read the lab's server. The server keeps only its fingerprint (SHA-256). It is shown, with a *Copia* button, on the lab's page next to the Dev Tunnel address, so you can paste it into XRCopilotLab. The attack console uses it too, to check a server under test | Never, unless it leaked: delete the line and run `make up` to get a new one |
+| `LAB_PROPOSE_KEY` | `lab-propose-5e1d…` (made by `make up`, also added to a `lab/.env` made before it existed) | The **propose key**: it reads like the test key and may also **propose** fixes (role `propose`), for [Claude Desktop](#connect-claude-desktop). Proposing changes nothing: you decide on `lab-01` with `xrc-remediate`. Shown with a *Copia* button on the lab's page under the test key; lab-01 keeps only its fingerprint | Same as above |
 | `PROD_API_KEY` | `prod-key-…` (made by `make up`) | The **production key**, used instead of the test key when `PUBLIC_DOMAIN` is set. Never shown on the page: give it to XRCopilotLab yourself, and keep it secret | Same as above |
 | `PUBLIC_DOMAIN` | `intrusion-lab.example.com` | The lab's own **internet name**, when the lab runs on a server with a domain. Set: no Dev Tunnel; the lab's API and page are published on that name through *your* reverse proxy (see [The lab on a domain](#the-lab-on-a-domain-stable-address)). Empty (the default): the page offers a Microsoft Dev Tunnel, a temporary test address | Only when DNS, TLS proxy and firewall are already in place |
 | `PUBLIC_PAGE_PORT` | `8443` | With `PUBLIC_DOMAIN`: the public port of the monitoring page (`https://<domain>:8443/`) | If 8443 is taken on your proxy |
@@ -1538,6 +1776,7 @@ Read by [`deploy/docker/compose.yml`](deploy/docker/compose.yml); copy it from
 |---|---|---|---|
 | `INTRUSION_MCP_API_KEY` | 24+ characters | The key XRCopilotLab sends; only its SHA-256 is stored (volume `etc`) | Once, then remove it from the file |
 | `INTRUSION_MCP_API_KEY_HASH` | 64 hex characters | The key's SHA-256 instead of the key: written at every start | To change the key without writing it on the host |
+| `INTRUSION_MCP_PROPOSE_KEY` | 24+ characters | Optional: a second key that may also propose fixes (role `propose`, for [Claude Desktop](#connect-claude-desktop)); only its SHA-256 is stored (volume `etc`) | Once, then remove it from the file |
 | `PUBLIC_URL` | `https://guardiano.example.com/intrusion-mcp` | The address XRCopilotLab uses, on the customer's domain | When the domain is ready |
 | `DASHBOARD_PASSWORD` | | The monitoring page's password at the first start; otherwise generated and printed once in `docker logs` | First start only |
 | `DASHBOARD_ALLOW` | `127.0.0.1 ::1 10.88.0.0/24` | Who may open the page (addresses or networks) | To open it to the VPN's users |
@@ -1553,7 +1792,7 @@ Options, after `sudo ./install.sh`:
 | Option | What it does |
 |---|---|
 | *(none)* | Installs or updates the toolkit and the monitoring page; asks for the key the first time |
-| `--with a,b,c` | Also installs and configures these guardians: `fail2ban`, `crowdsec`, `suricata`, `falco`, `modsecurity`, `wireguard`, `audit`. All in detection mode; UFW is never switched on |
+| `--with a,b,c` | Also installs and configures these guardians: `fail2ban`, `crowdsec`, `suricata`, `falco`, `modsecurity`, `wireguard`, `audit`, `remediation`. All in detection mode; UFW is never switched on; `remediation` changes nothing until a person approves a fix |
 | `--new-key` | Replaces the stored key (the old one stops working at once) |
 | `--no-dashboard` | No monitoring page (and no nginx site for it) |
 | `--no-start` | Installs everything but starts nothing: for a disk image prepared in advance (the VPN key is then made at the first start) |
@@ -1583,7 +1822,7 @@ is where.
 | File | Contains | Readable by |
 |---|---|---|
 | `/opt/xrcopilotlab-intrusion-mcp/` | The program, `appsettings.Production.json`, `geo/` (the optional DB-IP file), `VERSION` | everyone (no secrets) |
-| `/etc/xrcopilotlab-intrusion-mcp/env` | `ApiKeys__Hash`: the SHA-256 of XRCopilotLab's key | root and the service |
+| `/etc/xrcopilotlab-intrusion-mcp/env` | `ApiKeys__Hash`: the SHA-256 of XRCopilotLab's key; optionally a propose key's `ApiKeys__Keys__1__*` (see [Connect Claude Desktop](#connect-claude-desktop)) | root and the service |
 | `/etc/xrcopilotlab-intrusion-mcp/dashboard.env` | `ApiKeys__Keys__0__Id=dashboard`, `ApiKeys__Keys__0__Hash`: the fingerprint of the page's own key (the page reads the API through nginx, which adds that key; the browser never sees it) | root and the service |
 | `/etc/xrcopilotlab-intrusion-mcp/site.env` | `Connection__PublicUrl`, from `PUBLIC_URL` | root and the service |
 | `/etc/nginx/xrcopilotlab-dashboard/` | The page's certificate, its password file (`htpasswd`, user `admin`) and the page's key for nginx (`key.conf`) | root, nginx |
@@ -1594,6 +1833,9 @@ is where.
 | `/run/xrcopilotlab-vpn/state.json` | Who is connected to the VPN, every minute, **without any key** | root, group `adm` (the toolkit) |
 | `/etc/systemd/system/xrcopilotlab-audit.service`, `.timer` | With `--with audit`: the audit, every 15 minutes, as root with read-only capabilities, no network, nothing writable but its state | everyone |
 | `/var/lib/xrcopilotlab-audit/state.json` | The host as the audit saw it, and the baseline: accounts, fingerprints of the SSH **public** keys, hashes of what starts by itself; the names of the packages with a security update waiting, UFW's rules, the certificates' names and expiry, the containers' names and images. **No password hash, no key** | root, group `xrcopilot-intrusion` (the toolkit) |
+| `/usr/local/sbin/xrc-remediate` | With `--with remediation`: the command a person uses to read the proposed fixes and decide them (it re-runs itself with `sudo`) | everyone |
+| `/var/lib/xrcopilotlab-intrusion-mcp/proposals.json` | The proposed fixes, written by the toolkit's service (who proposed, what, why). **No key** | root and the service |
+| `/var/lib/xrcopilotlab-remediation/` | With `--with remediation`: `decisions.json` (every decision and outcome: who, when, what the check said), written only by the executor; `backups/` (the files a fix replaced, to put them back; root only); `lock` | root, group `xrcopilot-intrusion` reads `decisions.json` |
 | `/etc/sudoers.d/xrcopilotlab-vpn` | The group `vpn-admin` may run `xrc-vpn` (and nothing else) with its own password | root |
 
 The toolkit's own settings are in `/opt/xrcopilotlab-intrusion-mcp/appsettings.Production.json`, kept across updates;
@@ -1616,8 +1858,8 @@ service, with `__` for each level: `Policy__AllowedCountries__0=IT`, `Logs__Time
 
 ### The agent's tools
 
-Twelve read-only tools, the same on MCP (`/mcp`) and REST (`/api`): see [the agent's tools](#tools) for what each one
-answers. In one line each:
+Fifteen tools, the same on MCP (`/mcp`) and REST (`/api`), all read-only but `intrusion_propose_fix`: see
+[the agent's tools](#tools) for what each one answers. In one line each:
 
 | Tool | The question it answers |
 |---|---|
@@ -1633,6 +1875,9 @@ answers. In one line each:
 | `intrusion_audit` | Did the server itself change: a new account, SSH key, scheduled job, an odd program? And is it kept: updates, firewall rules, certificates, containers? |
 | `intrusion_posture` | What should we fix, most urgent first, with the command? |
 | `intrusion_advice` | Which approved advice has been applied, and which is still open? |
+| `intrusion_fix_catalog` | Which fixes can a person have applied here, and how risky is each? |
+| `intrusion_fixes` | What was proposed, what did the person decide, did it work? |
+| `intrusion_propose_fix` | Propose this fix (a person on the server decides). Needs the `propose` role |
 
 ### The programs on the customer's server
 
@@ -1649,6 +1894,7 @@ answers. In one line each:
 | **WireGuard** + `qrencode` | The VPN for the customer's people and branches; QR codes for the phone app | `--with wireguard` | GPL-2 / LGPL-2.1 |
 | **xrc-vpn** | The command the customer uses to add, revoke and reissue VPN users | `--with wireguard` | PolyForm Noncommercial 1.0.0 |
 | **xrc-audit** | The host audit (the toolkit's own program, as root, read-only) and the command the customer uses to see what changed and accept it; it also reads how the host is kept (updates, firewall rules, certificates, containers) | `--with audit` | PolyForm Noncommercial 1.0.0 |
+| **xrc-remediate** | Reads the proposed fixes and lets a person on the server approve, reject, confirm or undo them; only catalogue fixes, applied by the toolkit's own program as root in a sandbox with no network, with a 10-minute rollback for the risky ones | `--with remediation` | PolyForm Noncommercial 1.0.0 |
 | **DB-IP Lite** (optional) | Puts each address on a city, offline | downloaded by the customer | CC BY 4.0 |
 | **systemd**, **iptables/ip6tables** | Run the services; route the VPN to the internal network | the distribution | — |
 
@@ -1698,6 +1944,10 @@ answers. In one line each:
 | The monitoring page does not open | It answers only from the networks in `DASHBOARD_ALLOW` (default: private ones), on port 8471 |
 | `install.sh --with modsecurity` stops | `nginx -t` failed before or after: nginx was left as it was; the message says why |
 | A VPN user never connects | The router's port forwarding (UDP 51820), the address (`xrc-vpn show`), a line without public IPv4 (use IPv6): see [docs/guida-vpn.md](docs/guida-vpn.md) |
+| `intrusion_propose_fix` says *this key can only read*, `POST /api/fixes` answers **403** | The key has no `propose` role: see [Authentication](#authentication) and [Connect Claude Desktop](#connect-claude-desktop) |
+| `xrc-remediate approve` says the preliminary check failed | Nothing was changed; the message says why (e.g. no usable SSH key for a member of `sudo` before turning passwords off: add one first) |
+| A fix went back by itself (`rolled-back`) | Nobody ran `xrc-remediate confirm <id>` within 10 minutes: if you can still log in from a new SSH session, have it proposed again and confirm in time |
+| Claude Desktop does not show the toolkit's tools | Node.js installed (`npx`); the address ends in `/mcp`; no spaces in `X-API-Key:${…}`; try the same `npx mcp-remote <url> --header …` in a terminal |
 | The lab: **make up** fails building `server` | A guardian's repository is down: run `make up` again later |
 | The lab: the page shows nothing after an attack | Wait a few seconds (the page refreshes every 5 s), and check the period (*ultime 24 ore*) |
 | The lab: Metasploit cards are greyed out | The Metasploit container is still starting (about 30 s), or stopped: `make lab-up-msf` |
@@ -1743,7 +1993,7 @@ for the lab, the Container App's address for the demo. Below it is `<base>`.
 The toolkit only ever **reads** the server — it never bans, unbans or changes anything ([out of scope](#out-of-scope-for-now)).
 Everything that *acts* is a person's decision, taken through XRCopilotLab and Claude. The loop:
 
-1. **Read the alerts.** The agent calls the [twelve read-only tools](#the-agents-tools) over `/mcp` or `/api` — above all
+1. **Read the alerts.** The agent calls the [read-only tools](#the-agents-tools) over `/mcp` or `/api` — above all
    `intrusion_summary` (the whole period at a glance: numbers, map, top attackers), `intrusion_suspicious_logins` and
    `intrusion_host_activity` (did anyone get in, and what did they do inside), `intrusion_vpn` (who is on the VPN, and
    from where), `intrusion_audit` (did the server itself change: accounts, SSH keys, what starts by itself; and is it kept: updates, firewall rules, certificates, containers) and `intrusion_posture` (what to fix, most urgent first, each with the exact command). The same alerts
@@ -1758,6 +2008,8 @@ Everything that *acts* is a person's decision, taken through XRCopilotLab and Cl
    Each advice is then **checked against the host**: when it answers a configuration finding (SSH with passwords, a
    missing guardian, a new SSH key…), `GET /api/advice` says whether that finding is still there (`open`) or gone
    (`fixed`), so the SOC sees which approved advice was really applied without anyone ticking a box.
+   With a key that has the `propose` role, an agent can also propose a catalogue fix directly
+   ([Fixes](#fixes-propose-over-mcp-decide-over-ssh)); a person on the server still decides with `xrc-remediate`.
 4. **Notify and report.** In the cyber blueprints (CYBERSOC, ALVEO) orchestrators close the loop: they **notify** a
    critical finding, send the approved advice with `POST /api/advice`, and write the **SOC report** in the official
    (Word) format. The map and the attack table feed the same reports.
@@ -1778,6 +2030,8 @@ src/XrCopilotLab.Intrusion.Mcp.Core/     pure logic, no I/O
   Audit/        the host audit: snapshot and baseline, parsers (passwd, shadow, sudoers, authorized_keys, dpkg), checks;
                 hardening: dpkg versions and apt lists, UFW rules, nginx TLS, Docker containers, and their checks
   Advice/       the advice inbox's rules, and its verification against the current posture
+  Fixes/        proposed fixes: the catalogue, the proposals' rules, the decision log, the registry (proposals + decisions)
+  Remediation/  the executor's engine and the catalogue's actions (check, apply, verify, roll back), behind a host interface
   Geo/          reserved ranges, range table (DB-IP), locator interface
   Simulation/   synthetic host, its invented geography, the simulated host inspector
   Sources/      log source interface, simulated source
@@ -1786,13 +2040,16 @@ src/XrCopilotLab.Intrusion.Mcp.Core/     pure logic, no I/O
 src/XrCopilotLab.Intrusion.Mcp.Server/   ASP.NET host: MCP tools, REST face, API key, file source, DB-IP loader,
   Sources/      file log source, host inspector (dpkg/systemd/proc, no privileges)
   Audit/        the audit collector: the same binary started as "… audit" by root
+  Fixes/        the proposals' store and the fixes' queries (proposals + the executor's decisions)
+  Remediation/  the executor: the same binary started as "… remediate" by root through xrc-remediate
   Collector/    (experimental) /ingest, the file and blob stores, a tenant's hosts as sources
   Agent/        (experimental) tails the host's logs and sends the new lines out
   wwwroot/      the monitoring page (static), Leaflet vendored
 tests/                                   parsers, analyzer, geo, the simulated story
 deploy/linux/                            systemd unit, install script, guardians (--with), the monitoring page (dashboard.sh), production settings,
                                          xrc-vpn (the customer's VPN users: add, revoke, reissue, lan, endpoint; state for the toolkit),
-                                         xrc-audit (the host audit: status, run, accept)
+                                         xrc-audit (the host audit: status, run, accept),
+                                         xrc-remediate (the proposed fixes: status, show, approve, confirm, reject, undo, done, catalog)
 deploy/docker/                           the server in Docker: Dockerfile (targets server and lab), compose.yml for a real host,
                                          server.env.example, xrc-docker-start (the container's start: install.sh again, then systemd)
 lab/                                     the Docker lab: lab-01's files on top of the server image, the attacker, the tunnel
@@ -1802,6 +2059,8 @@ infra/                                   Container App of the demo
 ## Out of scope for now
 
 - Writing actions (ban, unban, whitelist): possible later, always with a person's confirmation.
+- Approving a fix from the page, an API, an agent or automatically, even "only the low-risk ones": by design only a
+  person on the server approves, with `xrc-remediate`. Fixes that install packages stay manual.
 - The other guardians: analysed in [docs/security-tools.md](docs/security-tools.md); Suricata, Falco, ModSecurity and the WireGuard VPN are done.
 - Managing VPN users from the agent or the page: the customer adds and revokes them with `xrc-vpn` on the server; the
   agent can only propose a revocation. Site-to-site routing beyond the gateway (a route on the office router towards a

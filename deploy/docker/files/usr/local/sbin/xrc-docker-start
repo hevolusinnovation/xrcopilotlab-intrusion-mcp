@@ -5,6 +5,9 @@
 #
 #   INTRUSION_MCP_API_KEY  the key XRCopilotLab sends (X-API-Key, 24+ characters); only its hash is stored. Given once
 #                          is enough: the hash stays in the volume. INTRUSION_MCP_API_KEY_HASH: the hash instead.
+#   INTRUSION_MCP_PROPOSE_KEY  optional, a second key (24+ characters) that may also propose fixes (role propose: a
+#                          client such as Claude Desktop); only its hash is stored, kept in the volume like the first.
+#                          Proposing changes nothing: a person decides with xrc-remediate inside the container.
 #   PUBLIC_URL             https://… the address XRCopilotLab uses, on the customer's domain
 #   DASHBOARD_PASSWORD     the page's password on the first start (default: generated, printed once in docker logs)
 #   DASHBOARD_ALLOW, DASHBOARD_PORT   who may open the page, and its port (see dashboard.sh)
@@ -24,9 +27,25 @@ with=()
 if [[ -x /usr/local/sbin/xrc-vpn ]] && env | grep -qE '^VPN_(ENDPOINT|SUBNET|SUBNET6|PORT|LAN|DNS)='; then with=(--with wireguard); fi
 "$PKG/install.sh" --no-start "${with[@]}"
 
+# Rewrites the lines of the key file that start with $1 as the lines that follow, keeping the others (the other key).
+set_key_lines() {
+  local prefix="$1"; shift
+  touch "$ETC/env"
+  ( umask 027 && { grep -v "^$prefix" "$ETC/env" || true; printf '%s\n' "$@"; } > "$ETC/env.tmp" )
+  chgrp "$GROUP" "$ETC/env.tmp" && mv -f "$ETC/env.tmp" "$ETC/env"
+}
+
 if [[ -n "${INTRUSION_MCP_API_KEY_HASH:-}" ]]; then
   [[ "$INTRUSION_MCP_API_KEY_HASH" =~ ^[0-9a-f]{64}$ ]] || { echo "INTRUSION_MCP_API_KEY_HASH must be a SHA-256 in hex" >&2; exit 2; }
-  ( umask 027 && printf 'ApiKeys__Hash=%s\n' "$INTRUSION_MCP_API_KEY_HASH" > "$ETC/env" ) && chgrp "$GROUP" "$ETC/env"
+  set_key_lines 'ApiKeys__Hash=' "ApiKeys__Hash=$INTRUSION_MCP_API_KEY_HASH"
+fi
+
+# The propose key: the second key, with the role propose (ApiKeys:Keys:1). Without the variable the stored one is kept.
+if [[ -n "${INTRUSION_MCP_PROPOSE_KEY:-}" ]]; then
+  [[ ${#INTRUSION_MCP_PROPOSE_KEY} -ge 24 ]] || { echo "INTRUSION_MCP_PROPOSE_KEY must be at least 24 characters" >&2; exit 2; }
+  set_key_lines 'ApiKeys__Keys__1__' 'ApiKeys__Keys__1__Id=propose' \
+    "ApiKeys__Keys__1__Hash=$(printf '%s' "$INTRUSION_MCP_PROPOSE_KEY" | sha256sum | cut -d' ' -f1)" \
+    'ApiKeys__Keys__1__Roles__0=propose'
 fi
 
 # CrowdSec's credentials are not in the image: each container registers itself once (and with the central API when

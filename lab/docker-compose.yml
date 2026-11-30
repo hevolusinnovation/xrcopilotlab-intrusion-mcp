@@ -31,13 +31,18 @@ services:
       - tunnel-state:/var/lib/lab-tunnel:ro
       # The VPN configuration of an employee (lab-vpn-user), which the attacker "steals" in a VPN scenario.
       - lab-vpn:/var/lib/lab-vpn
-      # The package's own state (the advice approved in the SOC process, /api/advice): kept when lab-01 is rebuilt,
-      # as on a real server across updates. Writable and the StateDirectory itself, so systemd sets it up as usual.
+      # The package's own state (the advice approved in the SOC process, /api/advice, and the proposed fixes): kept
+      # when lab-01 is rebuilt, as on a real server across updates. Writable and the StateDirectory itself, so systemd
+      # sets it up as usual. The executor's decisions (/var/lib/xrcopilotlab-remediation) are not kept: a rebuilt
+      # lab-01 has none of the fixes applied either, so its proposals show as open again.
       - lab-state:/var/lib/xrcopilotlab-intrusion-mcp
     environment:
       LAB_API_KEY: ${LAB_API_KEY:?run make lab-up, which creates lab/.env}
       # The hidden production key, used (its hash) when a domain is set; never shown on the page.
       PROD_API_KEY: ${PROD_API_KEY:-}
+      # The propose key (role propose: an MCP client such as Claude Desktop may propose fixes; a person decides on lab-01
+      # with xrc-remediate). Only its hash is stored, by xrc-docker-start as on a real host in Docker.
+      INTRUSION_MCP_PROPOSE_KEY: ${LAB_PROPOSE_KEY:-}
       # Set: the package says https://<domain> is XRCopilotLab's address (Connection:PublicUrl).
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-}
       # The VPN's public address in the lab (the attacker's "internet" side).
@@ -97,6 +102,8 @@ services:
       LAB_PAGE: 10.77.0.20:8093
       # The test key, shown and copyable on lab-01's page (served here via the controller's /key, lab only).
       LAB_API_KEY: ${LAB_API_KEY:?run make lab-up, which creates lab/.env}
+      # The propose key, shown and copyable next to the test key (test mode only).
+      LAB_PROPOSE_KEY: ${LAB_PROPOSE_KEY:-}
       # Set (lab/.env): no Dev Tunnel; lab-01's ports are published for the domain (lab/docker-compose.domain.yml).
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-}
       PUBLIC_PAGE_PORT: ${PUBLIC_PAGE_PORT:-8443}

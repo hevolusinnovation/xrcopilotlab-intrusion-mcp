@@ -23,7 +23,7 @@ RUN RID="linux-$([ "$TARGETARCH" = "arm64" ] && echo arm64 || echo x64)" \
  && mv /out/xrcopilotlab-intrusion-mcp-*.tar.gz /out/package.tar.gz
 
 FROM ubuntu:24.04 AS server
-ARG GUARDIANS=crowdsec,suricata,falco,modsecurity,wireguard
+ARG GUARDIANS=crowdsec,suricata,falco,modsecurity,wireguard,remediation
 ENV DEBIAN_FRONTEND=noninteractive TZ=Europe/Rome container=docker
 RUN apt-get update \
  && apt-get install -y --no-install-recommends systemd systemd-sysv dbus nginx fail2ban rsyslog iptables iproute2 tzdata curl \

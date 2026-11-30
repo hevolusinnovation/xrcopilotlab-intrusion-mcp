@@ -365,6 +365,7 @@ const UI = {
     pending: "Accesso in corso", open: (a) => `Apri ${a} e inserisci il codice:`,
     pendingNote: "Se il browser propone un account già collegato, scegli «Usa un altro account» (o apri il link in una finestra anonima). La pagina si aggiorna da sola a login completato.",
     askingCode: "Richiesta del codice…", keyLabel: "Chiave X-API-Key (su ogni chiamata)", loadingKey: "… (carico la chiave)",
+    proposeKeyLabel: "Chiave che può anche proporre correzioni (es. Claude Desktop; decide una persona sul server)",
     online: "● Dev Tunnel online", testAddr: "indirizzo di test, temporaneo", check: "Verifica dall'indirizzo pubblico",
     restart: "Riavvia", logout: "Esci e cambia account", closed: "Tunnel chiuso", reopen: "Riapri il tunnel", opening: "Apertura del tunnel…",
     checking: "verifica in corso…", noAnswer: "nessuna risposta", works: (h) => `funziona: risponde ${h}`,
@@ -424,6 +425,7 @@ const UI = {
     pending: "Signing in", open: (a) => `Open ${a} and enter the code:`,
     pendingNote: "If the browser offers an account already signed in, choose «Use another account» (or open the link in a private window). The page updates by itself once the sign-in is done.",
     askingCode: "Asking for the code…", keyLabel: "X-API-Key (on every call)", loadingKey: "… (loading the key)",
+    proposeKeyLabel: "Key that may also propose fixes (e.g. Claude Desktop; a person on the server decides)",
     online: "● Dev Tunnel online", testAddr: "test address, temporary", check: "Check from the public address",
     restart: "Restart", logout: "Sign out and switch account", closed: "Tunnel closed", reopen: "Reopen the tunnel", opening: "Opening the tunnel…",
     checking: "checking…", noAnswer: "no answer", works: (h) => `works: ${h} answers`,
@@ -632,7 +634,7 @@ window.connCopy = async (text, btn) => {
 //  - Test (no domain): the Dev Tunnel, driven here — Microsoft login, then the URLs and the visible test key to paste
 //    into XRCopilotLab and into the attacker. Driven through the lab's tunnel container (/api/tunnel/*); on a real
 //    server, which has no tunnel container, those paths do not answer and only the domain/local view is shown.
-let lastConn = null, tunnelKey = null;
+let lastConn = null, tunnelKey = null, tunnelProposeKey = null;
 
 function urls(base, keyRow) {
   return connRow(t("mcpUrl"), base + "/mcp")
@@ -675,7 +677,8 @@ function tunnelView(tn) {
       : `<div class="c-state"><b class="off">${t("askingCode")}</b></div>`;
   }
   if (tn.phase === "online") {
-    const keyRow = connRow(t("keyLabel"), tunnelKey || t("loadingKey"), "key");
+    const keyRow = connRow(t("keyLabel"), tunnelKey || t("loadingKey"), "key")
+      + connRow(t("proposeKeyLabel"), tunnelProposeKey, "key");
     return `<div class="c-state"><b class="on">${t("online")}</b>${user} · ${t("testAddr")}</div>
       ${urls(tn.url, keyRow)}
       <div class="btnrow"><button class="btn" onclick="tunnelCheck(this)">${t("check")}</button>
@@ -699,13 +702,16 @@ function renderConnection(c, tn) {
 }
 async function refreshConnection() {
   const tn = await fetch("api/tunnel/status").then(r => r.ok ? r.json() : null).catch(() => null);
-  if (tn && tn.phase === "online" && tunnelKey === null)
-    tunnelKey = await fetch("api/tunnel/key").then(r => r.ok ? r.json() : null).then(d => d && d.key).catch(() => null);
-  if (!tn || tn.phase !== "online") tunnelKey = null;
+  if (tn && tn.phase === "online" && tunnelKey === null) {
+    const k = await fetch("api/tunnel/key").then(r => r.ok ? r.json() : null).catch(() => null);
+    tunnelKey = (k && k.key) || null;
+    tunnelProposeKey = (k && k.proposeKey) || null;
+  }
+  if (!tn || tn.phase !== "online") tunnelKey = tunnelProposeKey = null;
   renderConnection(lastConn, tn);
 }
 async function tunnelAction(action) {
-  tunnelKey = null;
+  tunnelKey = tunnelProposeKey = null;
   await fetch(`api/tunnel/${action}`, { method: "POST" }).catch(() => null);
   refreshConnection();
 }

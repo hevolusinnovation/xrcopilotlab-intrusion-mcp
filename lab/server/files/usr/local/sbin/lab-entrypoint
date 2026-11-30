@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # lab-01's start: first what every container of the server image does (xrc-docker-start: the page's secrets, CrowdSec's
-# credentials, Suricata's addresses), then the lab's own: the hash of the lab key (LAB_API_KEY, from lab/.env) where
-# install.sh would write it, and the tunnel's files. Then systemd.
+# credentials, Suricata's addresses, the propose key's hash from INTRUSION_MCP_PROPOSE_KEY), then the lab's own: the
+# hash of the lab key (LAB_API_KEY, from lab/.env) where install.sh would write it, operatore's SSH key, and the
+# tunnel's files. Then systemd.
 set -euo pipefail
 /usr/local/sbin/xrc-docker-start --prepare
 # The active key: with a domain (production) it is the hidden PROD_API_KEY, never shown on the page; without a domain
@@ -10,9 +11,24 @@ ACTIVE_KEY="${LAB_API_KEY:-}"
 [[ -n "${PUBLIC_DOMAIN:-}" && -n "${PROD_API_KEY:-}" ]] && ACTIVE_KEY="$PROD_API_KEY"
 if [[ -n "$ACTIVE_KEY" ]]; then
   install -d -m 0750 -g xrcopilot-intrusion /etc/xrcopilotlab-intrusion-mcp
-  printf 'ApiKeys__Hash=%s\n' "$(printf '%s' "$ACTIVE_KEY" | sha256sum | cut -d' ' -f1)" > /etc/xrcopilotlab-intrusion-mcp/env
-  chgrp xrcopilot-intrusion /etc/xrcopilotlab-intrusion-mcp/env && chmod 0640 /etc/xrcopilotlab-intrusion-mcp/env
+  # Only the main key's line: the propose key's lines, written by xrc-docker-start, stay.
+  env=/etc/xrcopilotlab-intrusion-mcp/env
+  { grep -v '^ApiKeys__Hash=' "$env" 2>/dev/null || true
+    printf 'ApiKeys__Hash=%s\n' "$(printf '%s' "$ACTIVE_KEY" | sha256sum | cut -d' ' -f1)"; } > "$env.tmp"
+  chgrp xrcopilot-intrusion "$env.tmp" && chmod 0640 "$env.tmp" && mv -f "$env.tmp" "$env"
 fi
+# operatore (sudo) also gets an SSH key, as a careful administrator would have: the approved fix that turns SSH
+# passwords off checks that such a key exists before it starts. The private half stays in lab-01, root only
+# (/root/.ssh/lab-admin), to show that the key still opens the server once passwords are off:
+#   docker exec intrusion-lab-server ssh -i /root/.ssh/lab-admin operatore@127.0.0.1 id
+if [[ ! -s /root/.ssh/lab-admin ]]; then
+  install -d -m 0700 /root/.ssh
+  ssh-keygen -q -t ed25519 -N '' -C lab-admin -f /root/.ssh/lab-admin
+fi
+install -d -m 0700 -o operatore -g operatore /home/operatore/.ssh
+touch /home/operatore/.ssh/authorized_keys
+grep -qF "$(cut -d' ' -f2 /root/.ssh/lab-admin.pub)" /home/operatore/.ssh/authorized_keys || cat /root/.ssh/lab-admin.pub >> /home/operatore/.ssh/authorized_keys
+chown operatore:operatore /home/operatore/.ssh/authorized_keys && chmod 0600 /home/operatore/.ssh/authorized_keys
 # The site on the page's map comes from the server's public IP, geolocated. lab-01 is isolated, so it cannot call out:
 # the tunnel container (which has internet) writes the location to the shared volume, and the toolkit reads it here.
 # With a domain, that is XRCopilotLab's address (Connection:PublicUrl) instead of a tunnel's.

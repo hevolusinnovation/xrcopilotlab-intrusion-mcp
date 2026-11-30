@@ -46,7 +46,7 @@ LAB     := docker compose -f lab/docker-compose.yml $(if $(strip $(PUBLIC_DOMAIN
 
 .PHONY: help build test run docker-build docker-push deploy smoke package key up down \
         lab-build lab-up lab-down lab-restart lab-rebuild lab-ps lab-logs lab-shell lab-open lab-reset \
-        lab-up-msf lab-down-msf
+        lab-up-msf lab-down-msf lab-env
 
 help:
 	@grep -E '^#   make' Makefile | sed 's/^#   //'
@@ -90,16 +90,23 @@ key:
 
 # The lab key lives in lab/.env (git-ignored), created on the first run; the console sends it, the server keeps its hash.
 lab/.env:
-	@sed -e "s/^LAB_API_KEY=.*/LAB_API_KEY=lab-key-$$(openssl rand -hex 24)/" -e "s/^PROD_API_KEY=.*/PROD_API_KEY=$$(openssl rand -hex 32)/" lab/.env.example > $@
+	@sed -e "s/^LAB_API_KEY=.*/LAB_API_KEY=lab-key-$$(openssl rand -hex 24)/" -e "s/^PROD_API_KEY=.*/PROD_API_KEY=$$(openssl rand -hex 32)/" \
+	  -e "s/^LAB_PROPOSE_KEY=.*/LAB_PROPOSE_KEY=lab-propose-$$(openssl rand -hex 24)/" lab/.env.example > $@
 	@echo "created lab/.env with new keys (PUBLIC_DOMAIN empty: Dev Tunnel, test key shown on the page)"
+
+# A lab/.env made before the propose key existed gets one, once; everything else in it is kept.
+lab-env: lab/.env
+	@grep -q '^LAB_PROPOSE_KEY=.' lab/.env || { grep -v '^LAB_PROPOSE_KEY=' lab/.env > lab/.env.tmp; \
+	  printf 'LAB_PROPOSE_KEY=lab-propose-%s\n' "$$(openssl rand -hex 24)" >> lab/.env.tmp; \
+	  mv -f lab/.env.tmp lab/.env; echo "added LAB_PROPOSE_KEY to lab/.env"; }
 
 up: lab-up
 down: lab-down
 
-lab-build: lab/.env
+lab-build: lab-env
 	$(LAB) build
 
-lab-up: lab/.env
+lab-up: lab-env
 	$(LAB) up -d --build
 	@echo "console (attacchi): http://localhost:8090 · pagina del server (mappa + Dev Tunnel + URL/chiave): http://localhost:8089"
 
@@ -119,7 +126,7 @@ lab-down-msf: lab/.env
 
 lab-restart: lab-down lab-up
 
-lab-rebuild: lab/.env
+lab-rebuild: lab-env
 	$(LAB) build --no-cache
 	$(LAB) up -d --force-recreate
 	@echo "console: http://localhost:8090"

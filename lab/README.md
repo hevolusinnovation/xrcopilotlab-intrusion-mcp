@@ -14,7 +14,7 @@ What each part of the console shows, and how to give the lab a public address fo
 [README › The test console](../README.md#the-test-console-docker-lab).
 
 ```bash
-make lab-up      # builds and starts; creates lab/.env with the lab key on the first run
+make lab-up      # builds and starts; creates lab/.env with the lab key and the propose key on the first run
 make lab-down    # stops the lab (keeps the tunnel login and the advice received: same public address)
 make lab-reset   # stops the lab and deletes all its state, tunnel login and advice included
 ```
@@ -128,6 +128,58 @@ mySQL/MSSQL/Oracle/PostgreSQL port` on the port scans, `ET WEB_SERVER SELECT USE
 `ET EXPLOIT Apache log4j RCE Attempt` on the web exploits. Nothing on the industrial probe: the ports are closed, so no
 Modbus or S7 conversation ever starts (see [docs/security-tools.md](../docs/security-tools.md)).
 
+## Approved fixes: the demo
+
+lab-01 has the executor (`install.sh --with remediation`, in the server image), so the whole loop runs here: an AI
+proposes a fix, a person on lab-01 approves it, the executor applies it, checks it and confirms or rolls it back
+(README › [Fixes](../README.md#fixes-propose-over-mcp-decide-over-ssh)). Two lab-only things make it possible:
+
+- `LAB_PROPOSE_KEY` in `lab/.env` (made by `make lab-up`): a key with the `propose` role, given to lab-01 as
+  `INTRUSION_MCP_PROPOSE_KEY` (lab-01 keeps only its hash) and shown on lab-01's page under the test key, with the
+  Dev Tunnel online.
+- `operatore` has an SSH key (`lab-admin`, made by `lab-entrypoint` at the start; the private half stays in lab-01,
+  `/root/.ssh/lab-admin`). Without a key for a `sudo` user, the fix that turns SSH passwords off refuses to start.
+
+**1. Propose**, from [Claude Desktop](../README.md#connect-claude-desktop) on the Dev Tunnel's `…/mcp` with
+`LAB_PROPOSE_KEY` (*"Turn off SSH passwords on the server: propose the fix"*), or by hand from lab-01 itself:
+
+```bash
+. lab/.env
+docker exec intrusion-lab-server curl -s -X POST http://10.77.0.20:8091/api/fixes \
+  -H "X-API-Key: $LAB_PROPOSE_KEY" -H 'Content-Type: application/json' \
+  -d '{"kind":"action","actionId":"ssh-disable-password-auth","findingId":"ssh-password-auth","severity":"High","reason":"password brute force in the lab"}'
+```
+
+The answer carries the id (`fix-…`) and the line to run on the server. With `LAB_API_KEY` (no `propose` role) the same
+call answers 403. The page's *Da sistemare* tab shows the proposal, read only, with the command to copy.
+
+**2. Decide on lab-01**, as root (here `docker exec` stands for an SSH session):
+
+```bash
+docker exec -it intrusion-lab-server xrc-remediate status            # what it will do, its risk, then the reason given
+docker exec -it intrusion-lab-server xrc-remediate approve fix-…      # "Procedo? [s/N]" s → awaiting-confirm, 10 minutes
+docker exec intrusion-lab-server ssh -i /root/.ssh/lab-admin operatore@127.0.0.1 id   # the key still opens lab-01
+docker exec intrusion-lab-server xrc-remediate confirm fix-…          # a second, new session → done, verified
+docker exec intrusion-lab-server sh -c 'sshd -T | grep ^passwordauthentication'       # passwordauthentication no
+```
+
+Now the console's SSH scenarios fail at the password (`Permission denied (publickey)`), `intrusion_posture` no longer
+lists `ssh-password-auth` (within 30 seconds), and `intrusion_fixes` shows the fix `done`, `verified`.
+
+**3. The rollback.** Propose `ssh-disable-root-login` the same way, approve it and do **not** confirm: after 10 minutes
+the timer `xrc-remediate-rollback-<id>` removes its drop-in, reloads sshd, and `xrc-remediate status` says
+`rolled-back`; `sshd -T` shows the value from before (in the lab `permitrootlogin no` anyway, from `lab.conf`: the drop-in
+is what comes and goes).
+
+**Back to the lab's weak spot:** `docker exec -it intrusion-lab-server xrc-remediate undo <id of the password fix>`
+puts passwords back, so the SSH scenarios work again. Rebuilding lab-01 does the same: the executor's decisions and the
+drop-ins are not kept, only the proposals (volume `lab-state`), which then show as open again.
+
+Verified on 2026-11-30 (lab-01 alone, under another compose project name): propose with the propose key (the query
+key refused), approve, key login still working and password login refused, confirm from a second `docker exec`,
+`done verified`, `ssh-password-auth` gone from the posture; `ssh-disable-root-login` left unconfirmed went
+`rolled-back` by the timer 10 minutes later, its drop-in removed; `undo` of the password fix put passwords back.
+
 ## What the lab found in the package
 
 - The single binary aborted at start on a host without ICU (`libicu`): `install.sh` now installs it when missing.
@@ -167,6 +219,7 @@ Modbus or S7 conversation ever starts (see [docs/security-tools.md](../docs/secu
 
 ## Secrets
 
-`lab/.env` (git-ignored) holds `LAB_API_KEY`; `lab-01` stores only its hash, as `install.sh` does at a customer's, and
-the console adds it to its calls, so the browser never sees it. `operatore`'s password and `/admin/`'s are lab values,
+`lab/.env` (git-ignored) holds `LAB_API_KEY` and `LAB_PROPOSE_KEY`; `lab-01` stores only their hashes, as `install.sh`
+and `xrc-docker-start` do at a customer's, and the console adds the lab key to its calls, so the browser never sees
+it. The `lab-admin` SSH key of `operatore` is made inside lab-01 at each new container and never leaves it. `operatore`'s password and `/admin/`'s are lab values,
 written in the scenarios on purpose: they exist only inside the lab.
