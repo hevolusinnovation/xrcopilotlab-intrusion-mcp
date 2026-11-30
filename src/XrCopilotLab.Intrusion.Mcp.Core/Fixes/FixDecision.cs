@@ -22,8 +22,13 @@ public static class FixStatus
 }
 
 /// <param name="Verification">"verified", "unverified" or null (not checked).</param>
+/// <param name="ActionId">
+/// The catalogue action the executor applied, written on the <c>applying</c> decision and carried on the later ones of
+/// the same id. Rollback, undo and confirm read the action from here, never from proposals.json (which the web side
+/// writes). Missing in decision files written before it existed.
+/// </param>
 public sealed record FixDecision(string Id, string Status, DateTimeOffset At, string By, string? Detail, string? Verification,
-    DateTimeOffset? RollbackAt);
+    DateTimeOffset? RollbackAt, string? ActionId = null);
 
 /// <summary>Reads and writes the decision file. A damaged file reads as empty: it never takes the page down.</summary>
 public static class DecisionLog

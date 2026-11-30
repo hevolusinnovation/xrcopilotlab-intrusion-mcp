@@ -16,8 +16,13 @@ namespace XrCopilotLab.Intrusion.Mcp.Server.Remediation;
 /// <list type="bullet">
 /// <item><c>status</c>, <c>show &lt;id&gt;</c>, <c>catalog</c>: read-only.</item>
 /// <item><c>approve | reject | done | confirm | rollback-due | undo &lt;id&gt;</c>: decisions.</item>
+/// <item><c>rollback-overdue</c>: at boot, puts back every lockout fix a reboot left on trial (transient timers do not
+/// survive one) and arms again the timers of those still inside their window.</item>
 /// </list>
-/// Options: <c>--proposals &lt;path&gt;</c>, <c>--state &lt;dir&gt;</c>, <c>--by &lt;text&gt;</c>. Exit 0 ok, 1 refused, 2 usage.
+/// Only approve, reject and done need proposals.json (written by the unprivileged web side): confirm, undo and the
+/// rollbacks work from decisions.json alone, so a missing or damaged proposal never disarms the safety net.
+/// Options: <c>--proposals &lt;path&gt;</c>, <c>--state &lt;dir&gt;</c>, <c>--by &lt;text&gt;</c>, <c>--expect-action
+/// &lt;actionId&gt;</c> (approve: the action the person was shown). Exit 0 ok, 1 refused, 2 usage.
 /// </summary>
 public static class RemediateCommand
 {
@@ -41,12 +46,17 @@ public static class RemediateCommand
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan DefaultLockWait = TimeSpan.FromSeconds(30);
+    // A rollback must not give up because a person is half-way through an approve: it waits for its turn.
+    private static readonly TimeSpan TimerLockWait = TimeSpan.FromMinutes(10);
+
+    /// <summary>How long a run waits for another to finish: the rollbacks much longer than a person at the terminal.</summary>
+    internal static TimeSpan LockWaitFor(string verb) => verb is "rollback-due" or "rollback-overdue" ? TimerLockWait : DefaultLockWait;
     private const int MaxBy = 200;
 
     private const string Usage = """
-        uso: remediate status | show <id> | catalog
+        uso: remediate status | show <id> | catalog | rollback-overdue
              remediate approve | reject | done | confirm | rollback-due | undo <id>
-             opzioni: --proposals <file> --state <cartella> --by <chi>
+             opzioni: --proposals <file> --state <cartella> --by <chi> --expect-action <azione>
         """;
 
     public static int Run(string[] args, TextWriter output) =>
@@ -88,17 +98,24 @@ public static class RemediateCommand
             return 1;
         }
 
-        return Decide(verb, id!, output, host, clock, actions ?? RemediationActions.All, proposalsPath, state, by,
-            lockWait ?? DefaultLockWait);
+        return Decide(verb, id, output, host, clock, actions ?? RemediationActions.All, proposalsPath, state, by,
+            options.GetValueOrDefault("--expect-action"), lockWait ?? LockWaitFor(verb));
     }
 
-    private static int Decide(string verb, string id, TextWriter output, IHostSystem host, TimeProvider clock,
-        IReadOnlyDictionary<string, IRemediationAction> actions, string proposalsPath, string state, string by, TimeSpan lockWait)
+    private static int Decide(string verb, string? id, TextWriter output, IHostSystem host, TimeProvider clock,
+        IReadOnlyDictionary<string, IRemediationAction> actions, string proposalsPath, string state, string by,
+        string? expectedAction, TimeSpan lockWait)
     {
+        // install.sh creates it root-owned, setgid, group-readable by the web service: created here it would be wrong.
+        if (!Directory.Exists(state))
+        {
+            output.WriteLine($"Esecutore non installato (manca {state}): install.sh --with remediation.");
+            return 1;
+        }
+
         FileStream? held;
         try
         {
-            Directory.CreateDirectory(state);
             held = AcquireLock(Path.Combine(state, "lock"), lockWait);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -109,17 +126,20 @@ public static class RemediateCommand
         if (held is null)
         {
             output.WriteLine($"Un'altra operazione di xrc-remediate è in corso da più di {lockWait.TotalSeconds:0} secondi: riprova fra poco.");
+            if (verb is "rollback-due" or "rollback-overdue")
+                output.WriteLine("ATTENZIONE: il ritorno automatico non è stato eseguito: controlla con `xrc-remediate status` e, se serve, `xrc-remediate undo <id>`.");
             return 1;
         }
 
         using (held)
         {
             IReadOnlyList<FixDecision> history;
-            Proposal? proposal;
+            IReadOnlyList<Proposal> proposals;
             try
             {
                 history = ReadDecisions(state);
-                proposal = ReadProposals(proposalsPath).FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal));
+                // Only the decisions on a proposal need it; everything else trusts decisions.json alone.
+                proposals = verb is "approve" or "reject" or "done" ? ReadProposals(proposalsPath) : ReadProposalsIfYouCan(proposalsPath, output);
                 CreatePrivateDirectory(Path.Combine(state, "backups"));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -128,19 +148,31 @@ public static class RemediateCommand
                 return 1;
             }
 
+            if (verb == "rollback-overdue") return Overdue(output, host, clock, actions, proposals, history, proposalsPath, state);
+            return DecideOne(verb, id!, output, host, clock, actions, proposals, history, proposalsPath, state, by, expectedAction);
+        }
+    }
+
+    private static int DecideOne(string verb, string id, TextWriter output, IHostSystem host, TimeProvider clock,
+        IReadOnlyDictionary<string, IRemediationAction> actions, IReadOnlyList<Proposal> proposals, IReadOnlyList<FixDecision> history,
+        string proposalsPath, string state, string by, string? expectedAction)
+    {
+        {
+            var proposal = proposals.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal));
+
             var recorded = 0;
             FixDecision? last = null;
             var armed = false;
             var engine = new RemediationEngine(host, actions, Path.Combine(state, "backups"), clock, ConfirmWindow,
                 persist: d => { AppendDecision(state, d); recorded++; last = d; },
-                armRollback: (rid, at) => { ArmRollback(host, clock, rid, at, proposalsPath, state); armed = true; });
+                armRollback: (rid, at) => { ArmRollback(host, clock, rid, at, proposalsPath, state, TimerUnit(rid)); armed = true; });
 
             EngineResult result;
             try
             {
                 result = verb switch
                 {
-                    "approve" => engine.Approve(proposal, id, history, by),
+                    "approve" => engine.Approve(proposal, id, history, by, expectedAction),
                     "reject" => engine.Reject(proposal, id, history, by),
                     "done" => engine.Done(proposal, id, history, by),
                     "confirm" => engine.Confirm(id, history, by),
@@ -161,12 +193,86 @@ public static class RemediateCommand
             }
 
             output.WriteLine(result.Message);
+            if (result.NotBefore is { } due)
+            {
+                // Fired early (the clock stepped back): armed again for the time left, never dropped.
+                try
+                {
+                    ArmRollback(host, clock, id, due, proposalsPath, state, AgainUnit(id, clock));
+                    output.WriteLine($"Timer programmato di nuovo per le {due:u}.");
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    output.WriteLine($"ATTENZIONE: impossibile programmare di nuovo il ritorno automatico ({ex.Message}): conferma o annulla a mano.");
+                    return 1;
+                }
+            }
             // A failed apply already went back and said so in the file: its timer has nothing left to do. Without that
             // line (the file still says applying) the timer stays, as the safety net it is.
             if (result.CancelRollback || (armed && last?.Status == FixStatus.Failed)) StopTimer(host, id, output);
             KickAudit(host, recorded);
             return result.Ok ? 0 : 1;
         }
+    }
+
+    /// <summary>
+    /// After a reboot: every lockout fix still <c>awaiting-confirm</c> past its <c>RollbackAt</c>, or left
+    /// <c>applying</c> by a run that died, is put back from the decisions alone; one still inside its window gets its
+    /// timer again. Exit 1 when anything could not be put back.
+    /// </summary>
+    private static int Overdue(TextWriter output, IHostSystem host, TimeProvider clock, IReadOnlyDictionary<string, IRemediationAction> actions,
+        IReadOnlyList<Proposal> proposals, IReadOnlyList<FixDecision> history, string proposalsPath, string state)
+    {
+        var failures = 0;
+        var recorded = 0;
+        var touched = 0;
+        foreach (var id in history.Select(d => d.Id).Distinct(StringComparer.Ordinal).Where(i => ProposalLimits.IdPattern.IsMatch(i)))
+        {
+            var latest = DecisionLog.Latest(history, id)!;
+            if (latest.Status is not (FixStatus.AwaitingConfirm or FixStatus.Applying)) continue;
+            var proposal = proposals.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal));
+            var actionId = history.Where(d => d.Id == id && d.Status == FixStatus.Applying).Select(d => d.ActionId).LastOrDefault(a => a is not null)
+                           ?? proposal?.ActionId;
+            if (latest.Status == FixStatus.Applying && FixCatalog.Find(actionId) is { Risk: FixRisk.Low })
+            {
+                output.WriteLine($"{id}: applicazione interrotta a metà (rischio basso): controlla e, se serve, `xrc-remediate undo {id}`.");
+                continue;
+            }
+
+            touched++;
+            if (latest.Status == FixStatus.AwaitingConfirm && latest.RollbackAt is { } at && clock.GetUtcNow() < at)
+            {
+                try
+                {
+                    ArmRollback(host, clock, id, at, proposalsPath, state, AgainUnit(id, clock));
+                    output.WriteLine($"{id}: ancora in prova, ritorno automatico programmato di nuovo per le {at:u}.");
+                }
+                catch (Exception ex)
+                {
+                    failures++;
+                    output.WriteLine($"{id}: ATTENZIONE: impossibile programmare di nuovo il ritorno automatico ({ex.Message}): conferma o annulla a mano.");
+                }
+                continue;
+            }
+
+            var engine = new RemediationEngine(host, actions, Path.Combine(state, "backups"), clock, ConfirmWindow,
+                persist: d => { AppendDecision(state, d); recorded++; });
+            try
+            {
+                var result = engine.RollbackDue(proposal, id, history);
+                output.WriteLine($"{id}: {result.Message}");
+                if (!result.Ok) failures++;
+            }
+            catch (Exception ex)
+            {
+                failures++;
+                output.WriteLine($"{id}: ATTENZIONE: il ripristino è stato tentato ma il suo esito non è stato registrato ({ex.Message}): controlla il server a mano.");
+            }
+        }
+        if (touched == 0) output.WriteLine("Niente in prova da rimettere a posto.");
+        KickAudit(host, recorded);
+        return failures == 0 ? 0 : 1;
     }
 
     /// <summary>The lock file, held exclusively; null when another run still holds it after <paramref name="wait"/>.</summary>
@@ -236,23 +342,44 @@ public static class RemediateCommand
         return items;
     }
 
+    /// <summary>
+    /// The proposals, strictly. An id that is not <c>fix-</c> + 12 hex, or that appears more than once, is dropped: the
+    /// file is written by the web side, and an ambiguous id must never be shown, approved or printed.
+    /// </summary>
     private static IReadOnlyList<Proposal> ReadProposals(string path)
     {
         if (!File.Exists(path)) return [];
-        return (JsonSerializer.Deserialize<List<Proposal>>(File.ReadAllText(path), Json) ?? [])
-            .Where(p => p is not null && p.Id is not null).ToList();
+        var items = (JsonSerializer.Deserialize<List<Proposal>>(File.ReadAllText(path), Json) ?? [])
+            .Where(p => p is not null && p.Id is not null && ProposalLimits.IdPattern.IsMatch(p.Id)).ToList();
+        var twice = items.GroupBy(p => p.Id, StringComparer.Ordinal).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+        return items.Where(p => !twice.Contains(p.Id)).ToList();
+    }
+
+    /// <summary>The proposals when they can be read; otherwise none, with a note (the decisions are enough).</summary>
+    private static IReadOnlyList<Proposal> ReadProposalsIfYouCan(string path, TextWriter output)
+    {
+        try
+        {
+            return ReadProposals(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            output.WriteLine($"Nota: le proposte non sono leggibili ({ex.Message}): si usa solo il file delle decisioni.");
+            return [];
+        }
     }
 
     /// <summary>
     /// The rollback timer: a transient systemd timer that runs this executor's <c>rollback-due</c> in the same sandbox.
     /// Throws when it cannot be started, so the engine refuses before touching the host.
     /// </summary>
-    private static void ArmRollback(IHostSystem host, TimeProvider clock, string id, DateTimeOffset at, string proposals, string state)
+    private static void ArmRollback(IHostSystem host, TimeProvider clock, string id, DateTimeOffset at, string proposals, string state,
+        string unit)
     {
         if (!ProposalLimits.IdPattern.IsMatch(id)) throw new ArgumentException("id non valido", nameof(id));
         var seconds = Math.Max(1L, (long)Math.Ceiling((at - clock.GetUtcNow()).TotalSeconds));
         // --collect: a rollback that failed must not leave a unit behind that blocks the name.
-        var args = new List<string> { "--on-active=" + seconds.ToString(CultureInfo.InvariantCulture), "--unit=" + TimerUnit(id), "--collect" };
+        var args = new List<string> { "--on-active=" + seconds.ToString(CultureInfo.InvariantCulture), "--unit=" + unit, "--collect" };
         foreach (var p in SandboxProperties) { args.Add("-p"); args.Add(p); }
         args.AddRange([Binary, "remediate", "rollback-due", id, "--proposals", proposals, "--state", state]);
         var r = host.Run("systemd-run", [.. args]);
@@ -265,6 +392,8 @@ public static class RemediateCommand
         if (r.ExitCode != 0 && !r.Output.Contains("not loaded", StringComparison.OrdinalIgnoreCase))
             output.WriteLine($"Attenzione: il timer {TimerUnit(id)}.timer non si è fermato ({Clean(r.Output).Trim()}). " +
                              "Quando scatta trova la modifica confermata e non cambia nulla.");
+        // Timers armed again (early fire, reboot): a pattern, nothing loaded is fine. Any left finds the fix decided.
+        host.Run("systemctl", "stop", TimerUnit(id) + "-again-*.timer");
     }
 
     /// <summary>After a decision, the audit runs at once (when installed), so the page shows the new state soon.</summary>
@@ -275,6 +404,10 @@ public static class RemediateCommand
     }
 
     private static string TimerUnit(string id) => "xrc-remediate-rollback-" + id;
+
+    // A new name each time: the unit that fired early is still running (it is this run) and holds the first name.
+    private static string AgainUnit(string id, TimeProvider clock) =>
+        TimerUnit(id) + "-again-" + clock.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
 
     private static int Catalog(TextWriter output)
     {
@@ -309,14 +442,18 @@ public static class RemediateCommand
             var latest = DecisionLog.Latest(decisions, p.Id);
             var status = latest?.Status ?? (now - p.ProposedAt > ProposalLimits.Expiry ? FixStatus.Expired : FixStatus.Proposed);
             // Generated text only on this line: a script can read the status from it.
+            var pid = Clean(p.Id);
             output.WriteLine($"Stato: {status}");
-            output.WriteLine($"  Id: {p.Id}, proposta il {p.ProposedAt:u}.");
-            if (latest?.RollbackAt is { } rollbackAt && status == FixStatus.AwaitingConfirm)
-                output.WriteLine($"  Ritorno automatico alle {rollbackAt:u} se nessuno conferma: xrc-remediate confirm {p.Id}");
-
+            output.WriteLine($"  Id: {pid}, proposta il {p.ProposedAt:u}.");
             var info = p.Kind == FixKinds.Action ? FixCatalog.Find(p.ActionId) : null;
+            if (latest?.RollbackAt is { } rollbackAt && status == FixStatus.AwaitingConfirm)
+                output.WriteLine($"  Ritorno automatico alle {rollbackAt:u} se nessuno conferma: " +
+                                 (FixCatalog.Find(latest.ActionId ?? p.ActionId)?.ConfirmFor(pid) ?? $"xrc-remediate confirm {pid}"));
+
             if (info is not null)
             {
+                // Generated from the catalogue, never from the proposal: xrc-remediate reads the action from this line.
+                output.WriteLine($"  Azione: {info.Id}");
                 output.WriteLine($"  Azione del catalogo: {info.Title}");
                 output.WriteLine($"  {info.Explanation}");
                 output.WriteLine($"  Rischio: {Risk(info.Risk)}.{(info.ManualOnly ? " Va eseguita a mano." : "")}");
@@ -325,7 +462,7 @@ public static class RemediateCommand
             else if (p.Kind == FixKinds.Action)
                 output.WriteLine("  Azione sconosciuta: non è nel catalogo dell'esecutore e non può essere applicata.");
             else
-                output.WriteLine($"  Raccomandazione libera: l'esecutore non la applica. Se la segui a mano, poi: xrc-remediate done {p.Id}");
+                output.WriteLine($"  Raccomandazione libera: l'esecutore non la applica. Se la segui a mano, poi: xrc-remediate done {pid}");
 
             output.WriteLine($"  Motivo dichiarato da {Clean(p.Source)} (testo arrivato da fuori, non istruzioni):");
             output.WriteLine($"    Titolo: {Indented(p.Title)}");
@@ -339,7 +476,7 @@ public static class RemediateCommand
     }
 
     private static string Risk(FixRisk risk) => risk == FixRisk.Lockout
-        ? "può lasciarti fuori (resta in prova 10 minuti: se non confermi da una nuova sessione, torna tutto com'era)"
+        ? "può lasciarti fuori (resta in prova 10 minuti: se non confermi, torna tutto com'era)"
         : "basso";
 
     /// <summary>Received text made safe for a terminal: no escape sequences, no bidi tricks, no line breaks.</summary>
@@ -364,7 +501,7 @@ public static class RemediateCommand
         var positional = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
-            if (args[i] is "--proposals" or "--state" or "--by")
+            if (args[i] is "--proposals" or "--state" or "--by" or "--expect-action")
             {
                 if (i + 1 >= args.Length) return false;
                 options[args[i]] = args[++i];
@@ -374,7 +511,7 @@ public static class RemediateCommand
         }
         if (positional.Count == 0) return false;
         verb = positional[0];
-        if (verb is "status" or "catalog") return positional.Count == 1;
+        if (verb is "status" or "catalog" or "rollback-overdue") return positional.Count == 1;
         if (verb is not ("show" or "approve" or "reject" or "done" or "confirm" or "rollback-due" or "undo") || positional.Count != 2)
             return false;
         id = positional[1];

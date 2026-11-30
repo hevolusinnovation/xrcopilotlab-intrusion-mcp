@@ -6,8 +6,17 @@ public enum FixRisk { Low, Lockout }
 /// <param name="Fixes">The ids of the posture checks this action makes stop firing.</param>
 /// <param name="Level">"proteggi" or "blindato": the hardening level the action belongs to.</param>
 /// <param name="ManualOnly">True when the executor never applies it: a person runs <paramref name="ManualCommands"/>.</param>
+/// <param name="ConfirmInstruction">
+/// Lockout actions only: how the person proves the change did not lock them out before confirming it. <c>{id}</c>
+/// stands for the proposal id.
+/// </param>
 public sealed record FixActionInfo(string Id, string Title, string Explanation, IReadOnlyList<string> Fixes,
-    FixRisk Risk, string Level, bool ManualOnly, IReadOnlyList<string> ManualCommands, string UndoExplanation);
+    FixRisk Risk, string Level, bool ManualOnly, IReadOnlyList<string> ManualCommands, string UndoExplanation,
+    string? ConfirmInstruction = null)
+{
+    /// <summary>The confirm instruction for one proposal, or null for an action that needs no confirmation.</summary>
+    public string? ConfirmFor(string id) => ConfirmInstruction?.Replace("{id}", id, StringComparison.Ordinal);
+}
 
 /// <summary>The only actions a root executor may ever apply. Data only: nothing here runs anything.</summary>
 public static class FixCatalog
@@ -28,22 +37,26 @@ public static class FixCatalog
             "Chiude l'accesso SSH all'utente root: si entra con un utente normale e si diventa amministratori solo quando serve.",
             ["ssh-root-login"], FixRisk.Lockout, "proteggi", false,
             ["printf 'PermitRootLogin no\\n' | sudo tee /etc/ssh/sshd_config.d/10-no-root.conf && sudo systemctl reload ssh"],
-            "Si torna indietro togliendo il file di configurazione creato e ricaricando SSH; se non hai un altro utente con cui entrare rischi di restare fuori."),
+            "Si torna indietro togliendo il file di configurazione creato e ricaricando SSH; se non hai un altro utente con cui entrare rischi di restare fuori.",
+            "Apri una NUOVA sessione SSH (non questa) e lancia `sudo xrc-remediate confirm {id}`: un nuovo accesso dimostra che puoi ancora entrare."),
         new("ssh-disable-password-auth", "Niente password per entrare via SSH",
             "Si entra solo con le chiavi SSH: le password indovinate dagli attaccanti non servono più a nulla. Prima verifica di avere una chiave che funziona.",
             ["ssh-password-auth"], FixRisk.Lockout, "blindato", false,
             ["printf 'PasswordAuthentication no\\n' | sudo tee /etc/ssh/sshd_config.d/10-no-passwords.conf && sudo systemctl reload ssh"],
-            "Si torna indietro togliendo il file di configurazione creato e ricaricando SSH; senza una chiave valida si resta fuori dal server."),
+            "Si torna indietro togliendo il file di configurazione creato e ricaricando SSH; senza una chiave valida si resta fuori dal server.",
+            "Apri una NUOVA sessione SSH (non questa) e lancia `sudo xrc-remediate confirm {id}`: un nuovo accesso dimostra che puoi ancora entrare."),
         new("nginx-modern-tls", "Solo le versioni moderne di TLS",
             "Il server web smette di accettare le vecchie versioni di TLS, che hanno attacchi noti e che nessun browser attuale richiede. Se un sito imposta da solo i vecchi protocolli nel proprio file, quel file va cambiato a mano e il controllo continuerà a segnalarlo.",
             ["tls-old-protocols"], FixRisk.Lockout, "proteggi", false,
             ["sudo sed -i.bak 's/^\\s*ssl_protocols .*/    ssl_protocols TLSv1.2 TLSv1.3;/' /etc/nginx/nginx.conf && sudo nginx -t && sudo systemctl reload nginx"],
-            "Si torna indietro ripristinando la copia di nginx.conf salvata come nginx.conf.bak; chi usava un dispositivo molto vecchio potrebbe non riuscire più a collegarsi."),
+            "Se l'ha applicata l'esecutore: `sudo xrc-remediate undo <id>` rimette la copia salvata in /var/lib/xrcopilotlab-remediation/backups/<id>/. Se è stata applicata a mano con il comando qui sopra: rimetti nginx.conf.bak e ricarica nginx. Chi usava un dispositivo molto vecchio potrebbe non riuscire più a collegarsi.",
+            "Apri il sito e la pagina di monitoraggio da un browser e controlla che rispondano, poi lancia `sudo xrc-remediate confirm {id}` (anche dalla sessione attuale)."),
         new("waf-enable-blocking", "Il firewall web blocca davvero",
             "Il firewall web smette di limitarsi a osservare e blocca le richieste che riconosce come attacchi. Una richiesta legittima scambiata per un attacco verrebbe respinta.",
             ["waf-detection-only"], FixRisk.Lockout, "blindato", false,
             ["sudo sed -i.bak 's/^SecRuleEngine .*/SecRuleEngine On/' /etc/modsecurity/xrcopilotlab/main.conf && sudo nginx -t && sudo systemctl reload nginx"],
-            "Si torna indietro ripristinando la copia salvata come main.conf.bak (o rimettendo SecRuleEngine DetectionOnly) e ricaricando nginx."),
+            "Se l'ha applicata l'esecutore: `sudo xrc-remediate undo <id>` rimette la copia salvata in /var/lib/xrcopilotlab-remediation/backups/<id>/. Se è stata applicata a mano con il comando qui sopra: rimetti main.conf.bak (o SecRuleEngine DetectionOnly) e ricarica nginx.",
+            "Apri il sito e la pagina di monitoraggio da un browser e controlla che rispondano, poi lancia `sudo xrc-remediate confirm {id}` (anche dalla sessione attuale)."),
     ];
 
     /// <summary>The action with this exact id (case-sensitive), or null.</summary>

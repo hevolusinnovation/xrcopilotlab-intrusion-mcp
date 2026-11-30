@@ -15,7 +15,8 @@
 #                whose users the customer adds with xrc-vpn; audit is the toolkit's own look at the host itself, as
 #                root and read-only (accounts, SSH keys, what starts by itself), against a baseline: xrc-audit;
 #                remediation is xrc-remediate, with which a person on the host approves (or rejects) the fixes agents
-#                and SOC analysts propose: only catalogue fixes, applied by fixed code, nothing starts by itself
+#                and SOC analysts propose: only catalogue fixes, applied by fixed code, nothing applies a fix by itself
+#                (a boot-time unit only puts back the lockout fixes a reboot left on trial)
 #   --no-dashboard
 #                do not publish the monitoring page (dashboard.sh: nginx on port 8471, HTTPS, password, internal network only)
 # The server's public address for XRCopilotLab, optional, from the environment (sudo -E or VAR=… sudo ./install.sh):

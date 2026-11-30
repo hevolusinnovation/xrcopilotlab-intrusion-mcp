@@ -65,4 +65,32 @@ public class FixCatalogTests
         Assert.Contains("/etc/modsecurity/xrcopilotlab/main.conf", FixCatalog.Find("waf-enable-blocking")!.ManualCommands[0]);
         Assert.Contains("sed -i.bak", FixCatalog.Find("nginx-modern-tls")!.ManualCommands[0]);
     }
+
+    [Fact]
+    public void Lockout_actions_say_how_to_confirm()
+    {
+        foreach (var a in FixCatalog.All)
+        {
+            if (a.Risk != FixRisk.Lockout) { Assert.Null(a.ConfirmInstruction); continue; }
+            Assert.Contains("sudo xrc-remediate confirm fix-0123456789ab", a.ConfirmFor("fix-0123456789ab"));
+            if (a.Id.StartsWith("ssh-", StringComparison.Ordinal)) Assert.Contains("NUOVA sessione SSH", a.ConfirmInstruction);
+            else
+            {
+                Assert.Contains("browser", a.ConfirmInstruction);
+                Assert.DoesNotContain("SSH", a.ConfirmInstruction);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("nginx-modern-tls", "nginx.conf.bak")]
+    [InlineData("waf-enable-blocking", "main.conf.bak")]
+    public void Undo_text_tells_executor_copies_from_hand_copies(string id, string bak)
+    {
+        var undo = FixCatalog.Find(id)!.UndoExplanation;
+        Assert.Contains("sudo xrc-remediate undo <id>", undo);
+        Assert.Contains("/var/lib/xrcopilotlab-remediation/backups/<id>/", undo);
+        Assert.Contains("a mano", undo);
+        Assert.Contains(bak, undo);
+    }
 }

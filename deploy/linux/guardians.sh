@@ -563,15 +563,44 @@ UNIT
   echo "audit: installed. The first run takes the baseline (the host as it is now); later changes are shown until you accept them: xrc-audit status, xrc-audit accept"
 }
 
-# The approved fixes: xrc-remediate, the only way a proposed fix reaches the host. A person runs it; nothing starts by
-# itself. No unit and no timer are installed: each decision runs in a transient sandboxed unit, and the 10-minute
-# rollback timers of the fixes that can lock someone out are transient too.
+# The approved fixes: xrc-remediate, the only way a proposed fix reaches the host. A person runs it; nothing applies a
+# fix by itself. Each decision runs in a transient sandboxed unit, and the 10-minute rollback timers of the fixes that
+# can lock someone out are transient too: a reboot cancels them. So one boot-time unit is installed, and it can only
+# put things back: it rolls back every lockout fix a reboot left on trial (past its window, or interrupted half-way)
+# and arms again the timers of those still inside their window. Its sandbox is the same as xrc-remediate's
+# (RemediateCommand.SandboxProperties; a test keeps them equal).
+REMEDIATION_BOOT=/etc/systemd/system/xrcopilotlab-remediation-boot.service
+
 guardian_remediation() {
   local user=xrcopilot-intrusion
   id -u "$user" >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin "$user"
   install -m 0755 "$HERE/xrc-remediate" /usr/local/sbin/xrc-remediate
   # Setgid: decisions.json takes the directory's group, the one the toolkit's service reads it with.
   install -d -m 2750 -o root -g "$user" /var/lib/xrcopilotlab-remediation
+  # After ssh and nginx: a rollback reloads them. Local only, no network needed.
+  cat > "$REMEDIATION_BOOT" <<'UNIT'
+[Unit]
+Description=XRCopilotLab approved fixes: put back the fixes a reboot left on trial
+After=local-fs.target ssh.service sshd.service nginx.service
+ConditionPathExists=/var/lib/xrcopilotlab-remediation
+
+[Service]
+Type=oneshot
+ExecStart=/opt/xrcopilotlab-intrusion-mcp/XrCopilotLab.Intrusion.Mcp.Server remediate rollback-overdue
+# sandbox: begin
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=read-only
+NoNewPrivileges=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/xrcopilotlab-remediation -/etc/ssh/sshd_config.d -/etc/nginx -/etc/modsecurity/xrcopilotlab -/etc/apt/apt.conf.d -/var/log/nginx -/var/log/modsecurity
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# sandbox: end
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl enable xrcopilotlab-remediation-boot.service >/dev/null 2>&1 || true
   echo "remediation: installed. Proposed fixes wait for you: xrc-remediate status, then xrc-remediate approve <id> or reject <id>"
 }
 
@@ -605,7 +634,10 @@ guardians_start() {
         systemctl start xrcopilotlab-audit.timer
         # Now, not in 15 minutes: the first run is the baseline, a later one shows at once what this install changed.
         systemctl start xrcopilotlab-audit.service || echo "audit: the first run failed: journalctl -u xrcopilotlab-audit" >&2 ;;
-      remediation) ;; # nothing runs by itself: a person starts xrc-remediate
+      remediation)
+        # Nothing applies a fix by itself: a person starts xrc-remediate. The boot unit only puts things back.
+        systemctl daemon-reload
+        systemctl enable xrcopilotlab-remediation-boot.service >/dev/null 2>&1 || true ;;
       *) ;;
     esac
   done

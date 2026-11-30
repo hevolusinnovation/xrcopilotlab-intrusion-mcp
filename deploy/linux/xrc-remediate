@@ -7,11 +7,12 @@
 #   xrc-remediate show <id>       one proposal
 #   xrc-remediate catalog         every fix the executor knows
 #   xrc-remediate approve <id>    apply it (asks first). A fix that can lock you out stays on trial for 10 minutes:
-#                                 confirm it from a NEW SSH session, or everything goes back by itself
+#                                 check you can still get in (the executor says how), or everything goes back by itself
 #   xrc-remediate confirm <id>    keep a fix on trial
 #   xrc-remediate undo <id>       go back on an applied fix (asks first)
 #   xrc-remediate reject <id>     say no to a proposal
 #   xrc-remediate done <id>       a free recommendation was followed by hand
+#   xrc-remediate rollback-overdue  put back the fixes a reboot left on trial (the boot unit runs it by itself)
 #
 # Run as root. Every change runs in a sandboxed transient systemd unit (no network, only the files the fixes touch are
 # writable), so a dropped SSH session cannot stop it half-way.
@@ -30,12 +31,12 @@ SANDBOX=(
   -p Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 )
 
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
-# A decision, inside the sandbox; its exit status is the executor's.
+# A decision, inside the sandbox; its exit status is the executor's. Arguments go to the executor as they are.
 decide() {
   systemd-run --wait --pipe --collect --quiet "${SANDBOX[@]}" \
-    "$BIN" remediate "$1" "$2" --by "${SUDO_USER:-root} via xrc-remediate"
+    "$BIN" remediate "$@" --by "${SUDO_USER:-root} via xrc-remediate"
 }
 
 verb="${1:-status}"
@@ -45,13 +46,23 @@ case "$verb" in
   approve|undo)
     [[ $# -eq 2 ]] || usage
     id="$2"
-    "$BIN" remediate show "$id"
+    shown="$("$BIN" remediate show "$id")" || { printf '%s\n' "$shown"; exit 1; }
+    printf '%s\n' "$shown"
     read -r -p "Procedo? [s/N] " answer
     [[ "$answer" =~ ^[sS]$ ]] || { echo "Nulla è stato cambiato."; exit 1; }
-    # A fix on trial: the executor's own answer says to confirm it from a new SSH session.
-    decide "$verb" "$id" ;;
+    if [[ "$verb" == approve ]]; then
+      # The action the person just read, from the line the executor generates from its catalogue (never proposal
+      # text): if the proposal changes before the approve, the executor refuses. "none": it was not a catalogue action.
+      action="$(printf '%s\n' "$shown" | sed -n 's/^  Azione: \([a-z0-9-]*\)$/\1/p' | head -n 1)"
+      decide approve "$id" --expect-action "${action:-none}"
+    else
+      decide undo "$id"
+    fi ;;
   reject|done|confirm|rollback-due)
     [[ $# -eq 2 ]] || usage
     decide "$verb" "$2" ;;
+  rollback-overdue)
+    [[ $# -eq 1 ]] || usage
+    decide rollback-overdue ;;
   *) usage ;;
 esac

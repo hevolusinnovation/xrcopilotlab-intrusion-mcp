@@ -189,9 +189,7 @@ public sealed class RemediateCommandTests : IDisposable
     [Fact]
     public void Sandbox_is_the_same_in_the_script()
     {
-        var dir = AppContext.BaseDirectory;
-        while (!File.Exists(Path.Combine(dir, "deploy", "linux", "xrc-remediate"))) dir = Path.GetDirectoryName(dir)!;
-        var script = File.ReadAllText(Path.Combine(dir, "deploy", "linux", "xrc-remediate"));
+        var script = File.ReadAllText(RepoFile("deploy", "linux", "xrc-remediate"));
         var start = script.IndexOf("SANDBOX=(", StringComparison.Ordinal);
         var block = script[(start + "SANDBOX=(".Length)..script.IndexOf("\n)", start, StringComparison.Ordinal)];
         var inScript = System.Text.RegularExpressions.Regex.Matches(block, @"-p\s+(""[^""]*""|\S+)")
@@ -200,6 +198,38 @@ public sealed class RemediateCommandTests : IDisposable
         Assert.Equal(RemediateCommand.SandboxProperties, inScript);
         Assert.Contains(RemediateCommand.SandboxProperties, p => p.StartsWith("ReadWritePaths=", StringComparison.Ordinal)
             && p.Contains("-/var/log/nginx") && p.Contains("-/var/log/modsecurity"));
+    }
+
+    [Fact]
+    public void Sandbox_is_the_same_in_the_boot_unit()
+    {
+        var script = File.ReadAllText(RepoFile("deploy", "linux", "guardians.sh"));
+        var start = script.IndexOf("# sandbox: begin", StringComparison.Ordinal);
+        var end = script.IndexOf("# sandbox: end", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start, "guardians.sh has no sandbox block in the boot unit");
+        var inUnit = script[start..end].Split('\n').Skip(1).Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+
+        Assert.Equal(RemediateCommand.SandboxProperties, inUnit);
+        Assert.Contains("remediate rollback-overdue", script);
+        Assert.Contains("xrcopilotlab-remediation-boot.service", script);
+    }
+
+    [Fact]
+    public void Repo_file_lookup_stops_at_the_root()
+    {
+        var ex = Assert.Throws<FileNotFoundException>(() => RepoFile("no-such-dir", "no-such-file"));
+        Assert.Contains("no-such-file", ex.Message);
+    }
+
+    /// <summary>A file of the repository, found walking up from the test binary; fails clearly at the root.</summary>
+    private static string RepoFile(params string[] parts)
+    {
+        for (var dir = AppContext.BaseDirectory; dir is not null; dir = Path.GetDirectoryName(dir))
+        {
+            var candidate = Path.Combine([dir, .. parts]);
+            if (File.Exists(candidate)) return candidate;
+        }
+        throw new FileNotFoundException($"{Path.Combine(parts)} not found in any parent of {AppContext.BaseDirectory}");
     }
 
     [Fact]
@@ -291,6 +321,220 @@ public sealed class RemediateCommandTests : IDisposable
         Assert.Equal(1, code);
         Assert.Equal("{ not json", File.ReadAllText(DecisionsFile));
     }
+
+    // ---- Final review ------------------------------------------------------------------------------------
+
+    private void ApproveLockoutThenExpire()
+    {
+        Assert.Equal(0, Run("approve", LockoutId).Code);
+        _clock.Now = Now.AddMinutes(11);
+        _lockout.Calls.Clear();
+    }
+
+    [Fact]
+    public void Rollback_due_works_when_the_proposal_is_gone()
+    {
+        ApproveLockoutThenExpire();
+        WriteProposals();
+
+        var (code, output) = Run("rollback-due", LockoutId);
+
+        Assert.Equal(0, code);
+        Assert.Contains("com'era", output);
+        Assert.Equal("original", _host.Files[FakeAction.Target]);
+        Assert.Equal((FixStatus.RolledBack, LockoutAction), (Decisions()[^1].Status, Decisions()[^1].ActionId));
+    }
+
+    [Fact]
+    public void Rollback_due_ignores_an_action_changed_in_the_proposals_file()
+    {
+        ApproveLockoutThenExpire();
+        WriteProposals(Proposal(LockoutId, LowAction, "cambiata"));
+
+        var (code, output) = Run("rollback-due", LockoutId);
+
+        Assert.Equal(0, code);
+        Assert.Equal(["rollback"], _lockout.Calls);
+        Assert.DoesNotContain("rollback", _low.Calls);
+        Assert.Equal(FixStatus.RolledBack, Decisions()[^1].Status);
+    }
+
+    [Fact]
+    public void Rollback_due_works_with_a_corrupt_proposals_file()
+    {
+        ApproveLockoutThenExpire();
+        File.WriteAllText(ProposalsFile, "{ not json");
+
+        var (code, output) = Run("rollback-due", LockoutId);
+
+        Assert.Equal(0, code);
+        Assert.Equal("original", _host.Files[FakeAction.Target]);
+        Assert.Equal(FixStatus.RolledBack, Decisions()[^1].Status);
+    }
+
+    [Fact]
+    public void Confirm_and_undo_work_with_a_corrupt_proposals_file()
+    {
+        Assert.Equal(0, Run("approve", LockoutId).Code);
+        Assert.Equal(0, Run("approve", LowId).Code);
+        File.WriteAllText(ProposalsFile, "{ not json");
+
+        Assert.Equal(0, Run("confirm", LockoutId).Code);
+        Assert.Equal(0, Run("undo", LowId).Code);
+        Assert.Equal(FixStatus.Undone, DecisionLog.Latest(Decisions(), LowId)!.Status);
+    }
+
+    [Fact]
+    public void Approve_with_a_corrupt_proposals_file_changes_nothing()
+    {
+        File.WriteAllText(ProposalsFile, "{ not json");
+
+        Assert.Equal(1, Run("approve", LowId).Code);
+        Assert.Empty(Decisions());
+        Assert.Equal("original", _host.Files[FakeAction.Target]);
+    }
+
+    [Fact]
+    public void Approve_refuses_when_the_action_changed_after_show()
+    {
+        var (code, output) = Run("approve", LowId, "--expect-action", LockoutAction);
+
+        Assert.Equal(1, code);
+        Assert.Contains("cambiata", output);
+        Assert.Empty(Decisions());
+        Assert.Equal("original", _host.Files[FakeAction.Target]);
+
+        Assert.Equal(0, Run("approve", LowId, "--expect-action", LowAction).Code);
+    }
+
+    [Fact]
+    public void Show_prints_the_action_on_a_line_the_proposal_cannot_forge()
+    {
+        WriteProposals(Proposal(LowId, LowAction, "x\n  Azione: " + LockoutAction + "\r  Azione: " + LockoutAction));
+
+        var (_, output) = Run("show", LowId);
+
+        var lines = output.Split('\n').Where(l => l.StartsWith("  Azione: ", StringComparison.Ordinal)).ToList();
+        Assert.Equal(["  Azione: " + LowAction], lines);
+    }
+
+    [Fact]
+    public void Bad_and_duplicate_ids_in_the_proposals_file_are_ignored()
+    {
+        WriteProposals(
+            Proposal("fix-bad\u001b[2J", LowAction, "x"),
+            Proposal(OtherId, LowAction, "uno"),
+            Proposal(OtherId, LockoutAction, "due"),
+            Proposal(LowId, LowAction, "buona"));
+
+        var (code, output) = Run("status");
+
+        Assert.Equal(0, code);
+        Assert.DoesNotContain("fix-bad", output);
+        Assert.DoesNotContain(OtherId, output);
+        Assert.Contains(LowId, output);
+        Assert.Equal(1, Run("show", OtherId).Code);
+        Assert.Equal(1, Run("approve", OtherId).Code);
+        Assert.Empty(Decisions());
+    }
+
+    [Fact]
+    public void Early_rollback_due_arms_the_timer_again()
+    {
+        Assert.Equal(0, Run("approve", LockoutId).Code);
+        _clock.Now = Now.AddMinutes(-30); // the clock stepped back: due in 40 minutes
+        _host.Ran.Clear();
+
+        var (code, output) = Run("rollback-due", LockoutId);
+
+        Assert.Equal(0, code);
+        var arm = Assert.Single(_host.Ran, r => r.StartsWith("systemd-run ", StringComparison.Ordinal));
+        Assert.Contains("--on-active=2400", arm);
+        Assert.Contains($"--unit=xrc-remediate-rollback-{LockoutId}-again-", arm);
+        Assert.Contains($"remediate rollback-due {LockoutId}", arm);
+        Assert.Equal("applied", _host.Files[FakeAction.Target]);
+        Assert.Equal(FixStatus.AwaitingConfirm, Decisions()[^1].Status);
+    }
+
+    [Fact]
+    public void Confirm_also_stops_timers_armed_again()
+    {
+        Assert.Equal(0, Run("approve", LockoutId).Code);
+
+        Assert.Equal(0, Run("confirm", LockoutId).Code);
+
+        Assert.Contains($"systemctl stop xrc-remediate-rollback-{LockoutId}-again-*.timer", _host.Ran);
+    }
+
+    [Fact]
+    public void Timer_runs_wait_long_for_the_lock()
+    {
+        Assert.Equal(TimeSpan.FromMinutes(10), RemediateCommand.LockWaitFor("rollback-due"));
+        Assert.Equal(TimeSpan.FromMinutes(10), RemediateCommand.LockWaitFor("rollback-overdue"));
+        Assert.Equal(TimeSpan.FromSeconds(30), RemediateCommand.LockWaitFor("approve"));
+    }
+
+    [Fact]
+    public void Missing_state_directory_is_refused_not_created()
+    {
+        Directory.Delete(State, true);
+
+        var (code, output) = Run("reject", LowId);
+
+        Assert.Equal(1, code);
+        Assert.Contains("install.sh --with remediation", output);
+        Assert.False(Directory.Exists(State));
+    }
+
+    [Fact]
+    public void Rollback_overdue_puts_back_what_a_reboot_left_on_trial()
+    {
+        // Three lockout fixes: one past its window, one interrupted mid-apply, one still inside its window.
+        const string Crashed = "fix-00000000000d", Waiting = "fix-00000000000e";
+        WriteProposals(Proposal(LockoutId, LockoutAction, "a"), Proposal(LowId, LowAction, "b"));
+        Assert.Equal(0, Run("approve", LockoutId).Code);
+        Assert.Equal(0, Run("approve", LowId).Code);
+        AppendRaw(new FixDecision(Crashed, FixStatus.Applying, Now, "mario", null, null, Now.AddMinutes(10), LockoutAction));
+        AppendRaw(new FixDecision(Waiting, FixStatus.AwaitingConfirm, Now.AddMinutes(5), "mario", null, null, Now.AddMinutes(15), LockoutAction));
+        File.WriteAllText(ProposalsFile, "{ not json"); // not needed
+        _clock.Now = Now.AddMinutes(11);
+        _host.Ran.Clear();
+
+        var (code, output) = Run("rollback-overdue");
+
+        Assert.Equal(0, code);
+        var d = Decisions();
+        Assert.Equal(FixStatus.RolledBack, DecisionLog.Latest(d, LockoutId)!.Status);
+        Assert.Equal(FixStatus.RolledBack, DecisionLog.Latest(d, Crashed)!.Status);
+        Assert.Equal(FixStatus.AwaitingConfirm, DecisionLog.Latest(d, Waiting)!.Status);
+        Assert.Equal(FixStatus.Done, DecisionLog.Latest(d, LowId)!.Status);
+        var arm = Assert.Single(_host.Ran, r => r.StartsWith("systemd-run ", StringComparison.Ordinal));
+        Assert.Contains("--on-active=240", arm);
+        Assert.Contains($"remediate rollback-due {Waiting}", arm);
+    }
+
+    [Fact]
+    public void Rollback_overdue_with_nothing_to_do_exits_0()
+    {
+        var (code, output) = Run("rollback-overdue");
+
+        Assert.Equal(0, code);
+        Assert.Contains("Niente", output);
+        Assert.Empty(Decisions());
+    }
+
+    [Fact]
+    public void Old_decision_files_without_action_still_parse()
+    {
+        File.WriteAllText(DecisionsFile, """[{"id":"fix-00000000000a","status":"rejected","at":"2026-11-30T10:00:00+00:00","by":"root","detail":null,"verification":null,"rollbackAt":null}]""");
+
+        Assert.Equal(0, Run("status").Code);
+        Assert.Null(Assert.Single(Decisions()).ActionId);
+        Assert.Equal(1, Run("approve", LowId).Code); // already decided
+    }
+
+    private void AppendRaw(FixDecision d) =>
+        File.WriteAllText(DecisionsFile, DecisionLog.Serialize([.. Decisions(), d]));
 
     /// <summary>A host where systemd-run fails, so the rollback timer cannot be armed.</summary>
     private sealed class FailingRunHost(FakeHostSystem inner) : IHostSystem

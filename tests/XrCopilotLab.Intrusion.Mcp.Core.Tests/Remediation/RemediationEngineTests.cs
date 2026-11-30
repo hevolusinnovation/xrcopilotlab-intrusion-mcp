@@ -568,6 +568,123 @@ public class RemediationEngineTests
         Assert.Equal(FixStatus.Done, DecisionLog.Latest(After(history, r), Id)!.Status);
     }
 
+    // ---- Final review: the action comes from the executor's own history -----------------------------------
+
+    [Fact]
+    public void Approve_records_the_action_on_every_decision()
+    {
+        var r = Engine().Approve(Action(LockoutAction), Id, [], "root");
+
+        Assert.All(r.NewDecisions, d => Assert.Equal(LockoutAction, d.ActionId));
+        var history = After([], r);
+        Assert.Equal(LockoutAction, Assert.Single(Engine().Confirm(Id, history, "mario").NewDecisions).ActionId);
+    }
+
+    [Fact]
+    public void Rollback_due_works_without_the_proposal()
+    {
+        var history = After([], Engine().Approve(Action(LockoutAction), Id, [], "root"));
+        _clock.Now = Now + Window;
+
+        var r = Engine().RollbackDue(null, Id, history);
+
+        Assert.True(r.Ok, r.Message);
+        Assert.Equal(FixStatus.RolledBack, Assert.Single(r.NewDecisions).Status);
+        Assert.Equal(LockoutAction, r.NewDecisions[0].ActionId);
+        Assert.Equal("original", _host.Files[FakeAction.Target]);
+    }
+
+    [Fact]
+    public void Rollback_due_ignores_an_action_changed_in_the_proposal()
+    {
+        var history = After([], Engine().Approve(Action(LockoutAction), Id, [], "root"));
+        _clock.Now = Now + Window;
+        _lockout.Calls.Clear();
+
+        // The web side now says the proposal was a low-risk action: the timer still undoes what was applied.
+        var r = Engine().RollbackDue(Action(LowAction), Id, history);
+
+        Assert.True(r.Ok, r.Message);
+        Assert.Equal(["rollback"], _lockout.Calls);
+        Assert.Empty(_low.Calls);
+    }
+
+    [Fact]
+    public void Old_decisions_without_action_and_without_proposal_refuse_loudly()
+    {
+        // A decision file from before ActionId existed: the lines have no action.
+        var r = Engine().RollbackDue(null, Id, [D(FixStatus.Applying, 21, Now.AddMinutes(-10)), D(FixStatus.AwaitingConfirm, 20, Now.AddMinutes(-10))]);
+
+        AssertRefused(r);
+        Assert.Contains("ATTENZIONE", r.Message);
+        Assert.Contains("a mano", r.Message);
+        AssertHostUntouched();
+    }
+
+    [Fact]
+    public void Old_decisions_without_action_fall_back_to_the_proposal()
+    {
+        var r = Engine().RollbackDue(Action(LockoutAction), Id,
+            [D(FixStatus.Applying, 21, Now.AddMinutes(-10)), D(FixStatus.AwaitingConfirm, 20, Now.AddMinutes(-10))]);
+
+        Assert.True(r.Ok, r.Message);
+        Assert.Equal(["rollback"], _lockout.Calls);
+    }
+
+    [Fact]
+    public void Undo_works_without_the_proposal()
+    {
+        var history = After([], Engine().Approve(Action(), Id, [], "root"));
+
+        var r = Engine().Undo(null, Id, history, "mario");
+
+        Assert.True(r.Ok, r.Message);
+        Assert.Equal((FixStatus.Undone, LowAction), (r.NewDecisions[0].Status, r.NewDecisions[0].ActionId));
+        Assert.Equal("original", _host.Files[FakeAction.Target]);
+    }
+
+    [Fact]
+    public void Approve_refuses_when_the_action_is_not_the_one_shown()
+    {
+        var r = Engine().Approve(Action(LockoutAction), Id, [], "root", expectedActionId: LowAction);
+
+        AssertRefused(r);
+        Assert.Contains("cambiata", r.Message);
+        AssertHostUntouched();
+
+        Assert.True(Engine().Approve(Action(LowAction), Id, [], "root", expectedActionId: LowAction).Ok);
+    }
+
+    [Fact]
+    public void Early_rollback_due_says_when_it_is_due()
+    {
+        var history = After([], Engine().Approve(Action(LockoutAction), Id, [], "root"));
+        _clock.Now = Now.AddMinutes(-30); // the clock stepped back
+
+        var r = Engine().RollbackDue(null, Id, history);
+
+        Assert.False(r.Ok);
+        Assert.Equal(Now + Window, r.NotBefore);
+    }
+
+    [Theory]
+    [InlineData("ssh-disable-root-login", "NUOVA sessione SSH", "browser")]
+    [InlineData("nginx-modern-tls", "browser", "SSH")]
+    [InlineData("waf-enable-blocking", "browser", "SSH")]
+    public void Confirm_instruction_depends_on_the_action(string actionId, string expected, string absent)
+    {
+        var action = new FakeAction(actionId);
+        var e = new RemediationEngine(_host, new Dictionary<string, IRemediationAction> { [actionId] = action },
+            Backups, _clock, Window, Persist, Arm);
+
+        var r = e.Approve(Action(actionId), Id, [], "root");
+
+        Assert.True(r.Ok, r.Message);
+        Assert.Contains(expected, r.Message);
+        Assert.DoesNotContain(absent, r.Message);
+        Assert.Contains($"xrc-remediate confirm {Id}", r.Message);
+    }
+
     private sealed class SpyAction(string id, System.Action onApply) : IRemediationAction
     {
         public string Id { get; } = id;
