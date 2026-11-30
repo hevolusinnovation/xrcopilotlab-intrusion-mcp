@@ -33,16 +33,19 @@ public static class AdviceVerifier
     public const string Fixed = "fixed";
     public const string Unknown = "unknown";
 
-    public static IReadOnlyList<AdviceView> Verify(IReadOnlyList<AdviceItem> advice, IReadOnlyList<PostureFinding> findings)
+    /// <summary>What the host says now about the check a finding id names: open (with why), fixed, or unknown.</summary>
+    public static (string Verification, string? Evidence) Check(string? findingId, IReadOnlyList<PostureFinding> findings)
     {
-        var firing = findings.GroupBy(f => f.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-        return advice.Select(a =>
+        if (findingId is not { } id || !PostureChecks.ReadsConfiguration(id)) return (Unknown, null);
+        var f = findings.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.Ordinal));
+        return f is not null ? (Open, f.Evidence) : (Fixed, null);
+    }
+
+    public static IReadOnlyList<AdviceView> Verify(IReadOnlyList<AdviceItem> advice, IReadOnlyList<PostureFinding> findings) =>
+        advice.Select(a =>
         {
-            var (verification, evidence) = a.FindingId is not { } id || !PostureChecks.ReadsConfiguration(id) ? (Unknown, null)
-                : firing.TryGetValue(id, out var f) ? (Open, f.Evidence)
-                : (Fixed, (string?)null);
+            var (verification, evidence) = Check(a.FindingId, findings);
             return new AdviceView(a.Id, a.FindingId, a.Ip, a.Severity, a.Title, a.Recommendation, a.Command, a.ApprovedBy, a.ApprovedAt, a.Source,
                 a.ReceivedAt, a.Status, a.DoneAt, verification, evidence);
         }).ToList();
-    }
 }
