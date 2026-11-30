@@ -1,0 +1,61 @@
+using System.Text.RegularExpressions;
+using XrCopilotLab.Intrusion.Mcp.Core.Audit;
+using XrCopilotLab.Intrusion.Mcp.Core.Fixes;
+using XrCopilotLab.Intrusion.Mcp.Core.Guard;
+using Xunit;
+
+namespace XrCopilotLab.Intrusion.Mcp.Core.Tests;
+
+public class FixCatalogTests
+{
+    [Fact]
+    public void Every_action_fixes_a_known_check()
+    {
+        // waf-detection-only fires on what the web firewall would have blocked, so no public list holds it.
+        var known = PostureChecks.ConfigurationCheckIds
+            .Concat(HardeningChecks.VerifiableIds).Concat(AuditChecks.VerifiableIds).Append("waf-detection-only").ToHashSet();
+        foreach (var a in FixCatalog.All)
+        {
+            Assert.NotEmpty(a.Fixes);
+            foreach (var id in a.Fixes) Assert.Contains(id, known);
+        }
+    }
+
+    [Fact]
+    public void Ids_are_unique_and_kebab_case()
+    {
+        Assert.Equal(6, FixCatalog.All.Count);
+        Assert.Equal(FixCatalog.All.Count, FixCatalog.All.Select(a => a.Id).Distinct().Count());
+        foreach (var a in FixCatalog.All) Assert.Matches(new Regex("^[a-z0-9]+(-[a-z0-9]+)*$"), a.Id);
+    }
+
+    [Fact]
+    public void Install_fail2ban_is_manual_only()
+    {
+        Assert.True(FixCatalog.Find("install-fail2ban")!.ManualOnly);
+        Assert.All(FixCatalog.All.Where(a => a.Id != "install-fail2ban"), a => Assert.False(a.ManualOnly));
+    }
+
+    [Fact]
+    public void Every_action_has_manual_commands()
+    {
+        foreach (var a in FixCatalog.All)
+        {
+            Assert.NotEmpty(a.ManualCommands);
+            Assert.All(a.ManualCommands, c => Assert.False(string.IsNullOrWhiteSpace(c)));
+            Assert.False(string.IsNullOrWhiteSpace(a.Title));
+            Assert.False(string.IsNullOrWhiteSpace(a.Explanation));
+            Assert.False(string.IsNullOrWhiteSpace(a.UndoExplanation));
+            Assert.Contains(a.Level, new[] { "proteggi", "blindato" });
+        }
+    }
+
+    [Fact]
+    public void Find_is_case_sensitive_and_null_safe()
+    {
+        Assert.NotNull(FixCatalog.Find("enable-auto-updates"));
+        Assert.Null(FixCatalog.Find("Enable-Auto-Updates"));
+        Assert.Null(FixCatalog.Find(null));
+        Assert.Null(FixCatalog.Find("nope"));
+    }
+}

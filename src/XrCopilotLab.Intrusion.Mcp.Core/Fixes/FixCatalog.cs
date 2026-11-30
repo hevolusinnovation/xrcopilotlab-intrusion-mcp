@@ -1,0 +1,52 @@
+namespace XrCopilotLab.Intrusion.Mcp.Core.Fixes;
+
+/// <summary>What a fix can cost if it goes wrong: Lockout can cut the person off from the server or the site.</summary>
+public enum FixRisk { Low, Lockout }
+
+/// <param name="Fixes">The ids of the posture checks this action makes stop firing.</param>
+/// <param name="Level">"proteggi" or "blindato": the hardening level the action belongs to.</param>
+/// <param name="ManualOnly">True when the executor never applies it: a person runs <paramref name="ManualCommands"/>.</param>
+public sealed record FixActionInfo(string Id, string Title, string Explanation, IReadOnlyList<string> Fixes,
+    FixRisk Risk, string Level, bool ManualOnly, IReadOnlyList<string> ManualCommands, string UndoExplanation);
+
+/// <summary>The only actions a root executor may ever apply. Data only: nothing here runs anything.</summary>
+public static class FixCatalog
+{
+    public static IReadOnlyList<FixActionInfo> All { get; } =
+    [
+        new("enable-auto-updates", "Aggiornamenti di sicurezza automatici",
+            "Il server installa da solo ogni notte le correzioni di sicurezza, senza aspettare che qualcuno entri a farlo.",
+            ["updates-auto-off"], FixRisk.Low, "proteggi", false,
+            ["sudo apt-get install -y unattended-upgrades && sudo dpkg-reconfigure -plow unattended-upgrades"],
+            "Si torna indietro disattivando gli aggiornamenti automatici: da quel momento le correzioni vanno installate a mano."),
+        new("install-fail2ban", "Blocco di chi prova le password SSH",
+            "Installa fail2ban: chi sbaglia la password più volte di seguito resta fuori dal server per un po'. Va eseguito da una persona.",
+            ["fail2ban-missing"], FixRisk.Low, "proteggi", true,
+            ["sudo ./install.sh --with fail2ban"],
+            "Si torna indietro fermando e disinstallando fail2ban; gli indirizzi già bloccati vengono liberati."),
+        new("ssh-disable-root-login", "Niente accesso diretto come root",
+            "Chiude l'accesso SSH all'utente root: si entra con un utente normale e si diventa amministratori solo quando serve.",
+            ["ssh-root-login"], FixRisk.Lockout, "proteggi", false,
+            ["printf 'PermitRootLogin no\\n' | sudo tee /etc/ssh/sshd_config.d/10-no-root.conf && sudo systemctl reload ssh"],
+            "Si torna indietro togliendo il file di configurazione creato e ricaricando SSH; se non hai un altro utente con cui entrare rischi di restare fuori."),
+        new("ssh-disable-password-auth", "Niente password per entrare via SSH",
+            "Si entra solo con le chiavi SSH: le password indovinate dagli attaccanti non servono più a nulla. Prima verifica di avere una chiave che funziona.",
+            ["ssh-password-auth"], FixRisk.Lockout, "blindato", false,
+            ["printf 'PasswordAuthentication no\\n' | sudo tee /etc/ssh/sshd_config.d/10-no-passwords.conf && sudo systemctl reload ssh"],
+            "Si torna indietro togliendo il file di configurazione creato e ricaricando SSH; senza una chiave valida si resta fuori dal server."),
+        new("nginx-modern-tls", "Solo le versioni moderne di TLS",
+            "Il server web smette di accettare le vecchie versioni di TLS, che hanno attacchi noti e che nessun browser attuale richiede.",
+            ["tls-old-protocols"], FixRisk.Lockout, "proteggi", false,
+            ["sudo sed -i 's/^\\s*ssl_protocols .*/    ssl_protocols TLSv1.2 TLSv1.3;/' /etc/nginx/nginx.conf && sudo nginx -t && sudo systemctl reload nginx"],
+            "Si torna indietro ripristinando la copia della configurazione di nginx salvata prima della modifica; chi usava un dispositivo molto vecchio potrebbe non riuscire più a collegarsi."),
+        new("waf-enable-blocking", "Il firewall web blocca davvero",
+            "Il firewall web smette di limitarsi a osservare e blocca le richieste che riconosce come attacchi. Una richiesta legittima scambiata per un attacco verrebbe respinta.",
+            ["waf-detection-only"], FixRisk.Lockout, "blindato", false,
+            ["sudo sed -i 's/^SecRuleEngine .*/SecRuleEngine On/' /etc/modsecurity/modsecurity.conf && sudo nginx -t && sudo systemctl reload nginx"],
+            "Si torna indietro rimettendo il firewall web in sola osservazione (SecRuleEngine DetectionOnly) e ricaricando nginx."),
+    ];
+
+    /// <summary>The action with this exact id (case-sensitive), or null.</summary>
+    public static FixActionInfo? Find(string? id) =>
+        id is null ? null : All.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.Ordinal));
+}

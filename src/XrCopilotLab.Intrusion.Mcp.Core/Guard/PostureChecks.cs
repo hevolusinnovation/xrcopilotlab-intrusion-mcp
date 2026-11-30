@@ -44,6 +44,8 @@ public static class PostureChecks
     private static readonly string[] ConfigurationPrefixes =
         ["exposed-industrial-", "exposed-service-", "exposed-ai-", "guardian-stopped-", "log-unreadable-"];
 
+    internal static IReadOnlyCollection<string> ConfigurationCheckIds => ConfigurationIds;
+
     /// <summary>True when the finding with this id fires on the configuration alone: once it is fixed it stops firing,
     /// so advice that came from it can be verified (<see cref="Advice.AdviceVerifier"/>).</summary>
     public static bool ReadsConfiguration(string id) =>
