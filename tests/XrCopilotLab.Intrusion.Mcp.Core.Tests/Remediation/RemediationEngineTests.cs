@@ -18,12 +18,27 @@ public class RemediationEngineTests
     private readonly FakeAction _low = new(LowAction);
     private readonly FakeAction _lockout = new(LockoutAction);
     private readonly List<FixDecision> _persisted = [];
+    private readonly List<(string Id, DateTimeOffset At, string[] StepsBefore, int PersistedBefore)> _armed = [];
+    private string? _persistFailsOn;
+    private bool _armThrows;
 
     public RemediationEngineTests() => _host.Files[FakeAction.Target] = "original";
 
     private RemediationEngine Engine() => new(_host,
         new Dictionary<string, IRemediationAction> { [LowAction] = _low, [LockoutAction] = _lockout },
-        Backups, _clock, Window, d => _persisted.Add(d));
+        Backups, _clock, Window, Persist, Arm);
+
+    private void Persist(FixDecision d)
+    {
+        if (d.Status == _persistFailsOn) throw new IOException("disco pieno");
+        _persisted.Add(d);
+    }
+
+    private void Arm(string id, DateTimeOffset at)
+    {
+        _armed.Add((id, at, [.. _lockout.Calls], _persisted.Count));
+        if (_armThrows) throw new InvalidOperationException("systemd-run non disponibile");
+    }
 
     private static Proposal Action(string actionId = LowAction, string id = Id, DateTimeOffset? at = null) =>
         new(id, FixKinds.Action, actionId, "finding", "high", "Titolo", "perche", null, null, "mcp", "client", at ?? Now.AddHours(-1));
@@ -39,7 +54,6 @@ public class RemediationEngineTests
         Assert.False(r.Ok);
         Assert.Empty(r.NewDecisions);
         Assert.Empty(_persisted);
-        Assert.False(r.ScheduleRollback);
         Assert.False(r.CancelRollback);
         Assert.False(string.IsNullOrWhiteSpace(r.Message));
     }
@@ -50,6 +64,7 @@ public class RemediationEngineTests
         Assert.Empty(_low.Calls);
         Assert.Empty(_lockout.Calls);
         Assert.Empty(_host.Ran);
+        Assert.Empty(_armed);
     }
 
     private static IReadOnlyList<FixDecision> After(IReadOnlyList<FixDecision> history, EngineResult r) => [.. history, .. r.NewDecisions];
@@ -171,6 +186,7 @@ public class RemediationEngineTests
         Assert.Contains("precheck fallito", r.Message);
         Assert.Equal(["precheck"], _low.Calls);
         Assert.Equal("original", _host.Files[FakeAction.Target]);
+        Assert.Empty(_host.Directories);
     }
 
     [Fact]
@@ -199,7 +215,6 @@ public class RemediationEngineTests
         Assert.Equal([FixStatus.Applying, FixStatus.Failed], r.NewDecisions.Select(d => d.Status));
         Assert.Contains(throws ? "apply esploso" : "apply fallito", r.NewDecisions[1].Detail);
         Assert.Equal(DecisionLog.Latest(r.NewDecisions, Id), r.NewDecisions[1]);
-        Assert.False(r.ScheduleRollback);
     }
 
     [Fact]
@@ -214,7 +229,6 @@ public class RemediationEngineTests
         Assert.Equal([FixStatus.Applying, FixStatus.Failed], r.NewDecisions.Select(d => d.Status));
         Assert.Contains("verify fallito", r.NewDecisions[1].Detail);
         Assert.NotEqual("verified", r.NewDecisions[1].Verification);
-        Assert.False(r.ScheduleRollback);
     }
 
     [Fact]
@@ -225,7 +239,6 @@ public class RemediationEngineTests
 
         Assert.Equal(["precheck", "apply", "verify", "rollback"], _lockout.Calls);
         Assert.Equal(FixStatus.Failed, r.NewDecisions[^1].Status);
-        Assert.False(r.ScheduleRollback);
         Assert.Null(r.NewDecisions[^1].RollbackAt);
     }
 
@@ -255,8 +268,8 @@ public class RemediationEngineTests
         Assert.All(r.NewDecisions, d => Assert.Equal(Id, d.Id));
         Assert.Equal("verified", r.NewDecisions[1].Verification);
         Assert.Null(r.NewDecisions[1].RollbackAt);
-        Assert.False(r.ScheduleRollback);
         Assert.False(r.CancelRollback);
+        Assert.Empty(_armed); // low risk arms no timer
         Assert.Equal(r.NewDecisions[1], DecisionLog.Latest(r.NewDecisions, Id));
     }
 
@@ -290,10 +303,15 @@ public class RemediationEngineTests
         var r = Engine().Approve(Action(LockoutAction), Id, [], "root");
 
         Assert.True(r.Ok);
-        Assert.True(r.ScheduleRollback);
         Assert.False(r.CancelRollback);
         Assert.Equal([FixStatus.Applying, FixStatus.AwaitingConfirm], r.NewDecisions.Select(d => d.Status));
+        Assert.Equal(Now + Window, r.NewDecisions[0].RollbackAt);
         Assert.Equal(Now + Window, r.NewDecisions[1].RollbackAt);
+        // The timer is armed after `applying` is on disk and before Apply touches the host.
+        var arm = Assert.Single(_armed);
+        Assert.Equal((Id, Now + Window), (arm.Id, arm.At));
+        Assert.Equal(["precheck"], arm.StepsBefore);
+        Assert.Equal(1, arm.PersistedBefore);
         Assert.Equal("applied", _host.Files[FakeAction.Target]);
         Assert.Contains($"xrc-remediate confirm {Id}", r.Message);
         Assert.Contains("10 minuti", r.Message);
@@ -311,7 +329,6 @@ public class RemediationEngineTests
 
         Assert.True(r.Ok);
         Assert.True(r.CancelRollback);
-        Assert.False(r.ScheduleRollback);
         var d = Assert.Single(r.NewDecisions);
         Assert.Equal((FixStatus.Done, "verified", "mario", Now.AddMinutes(3)), (d.Status, d.Verification, d.By, d.At));
         Assert.Equal("applied", _host.Files[FakeAction.Target]);
@@ -368,6 +385,7 @@ public class RemediationEngineTests
     {
         var history = After([], Engine().Approve(Action(LockoutAction), Id, [], "root"));
         _lockout.FailAt = "rollback";
+        _clock.Now = Now + Window;
         var r = Engine().RollbackDue(Action(LockoutAction), Id, history);
 
         Assert.False(r.Ok);
@@ -438,6 +456,116 @@ public class RemediationEngineTests
 
         AssertRefused(r);
         Assert.Contains("rollback fallito", r.Message);
+    }
+
+    // ---- Fix round 1: safety net armed before Apply, persist failures, crash recovery, clock ---------------
+
+    [Fact]
+    public void Arm_failing_changes_nothing()
+    {
+        _armThrows = true;
+        var r = Engine().Approve(Action(LockoutAction), Id, [], "root");
+
+        Assert.False(r.Ok);
+        Assert.Equal(["precheck"], _lockout.Calls);
+        Assert.Equal("original", _host.Files[FakeAction.Target]);
+        Assert.Equal([FixStatus.Applying, FixStatus.Failed], r.NewDecisions.Select(d => d.Status));
+        Assert.Contains("impossibile programmare il ritorno automatico: nulla è stato cambiato", r.NewDecisions[1].Detail);
+        Assert.Equal(r.NewDecisions, _persisted);
+    }
+
+    [Fact]
+    public void Lockout_without_a_timer_is_not_applied()
+    {
+        var e = new RemediationEngine(_host, new Dictionary<string, IRemediationAction> { [LockoutAction] = _lockout },
+            Backups, _clock, Window, Persist);
+        var r = e.Approve(Action(LockoutAction), Id, [], "root");
+
+        Assert.False(r.Ok);
+        Assert.Equal(["precheck"], _lockout.Calls);
+        Assert.Equal("original", _host.Files[FakeAction.Target]);
+        Assert.Equal(FixStatus.Failed, r.NewDecisions[^1].Status);
+    }
+
+    [Fact]
+    public void Persist_failing_before_apply_changes_nothing()
+    {
+        _persistFailsOn = FixStatus.Applying;
+        var r = Engine().Approve(Action(LockoutAction), Id, [], "root");
+
+        AssertRefused(r);
+        Assert.Equal(["precheck"], _lockout.Calls);
+        Assert.Equal("original", _host.Files[FakeAction.Target]);
+        Assert.Empty(_armed);
+    }
+
+    [Theory]
+    [InlineData(LowAction, FixStatus.Done)]
+    [InlineData(LockoutAction, FixStatus.AwaitingConfirm)]
+    public void Persist_failing_after_apply_rolls_back(string actionId, string failingStatus)
+    {
+        _persistFailsOn = failingStatus;
+        var action = actionId == LowAction ? _low : _lockout;
+        var r = Engine().Approve(Action(actionId), Id, [], "root");
+
+        Assert.False(r.Ok);
+        Assert.Equal(["precheck", "apply", "verify", "rollback"], action.Calls);
+        Assert.Equal("original", _host.Files[FakeAction.Target]);
+        Assert.Contains("non registrat", r.Message);
+        Assert.Equal(FixStatus.Failed, r.NewDecisions[^1].Status);
+        Assert.Equal(FixStatus.Failed, _persisted[^1].Status);
+    }
+
+    [Fact]
+    public void Rollback_due_from_lockout_applying_rolls_back()
+    {
+        _host.Files[FakeAction.Target] = "half-applied";
+        _host.Files[Path.Combine(Backups, Id) + "/fix.conf"] = "original";
+        // A crash right after Apply: `applying` is the last line, its RollbackAt not reached yet.
+        var r = Engine().RollbackDue(Action(LockoutAction), Id, [D(FixStatus.Applying, 1, Now.AddMinutes(9))]);
+
+        Assert.True(r.Ok);
+        Assert.Equal(FixStatus.RolledBack, Assert.Single(r.NewDecisions).Status);
+        Assert.Equal("original", _host.Files[FakeAction.Target]);
+    }
+
+    [Fact]
+    public void Rollback_due_from_low_risk_applying_is_noop()
+    {
+        AssertRefused(Engine().RollbackDue(Action(), Id, [D(FixStatus.Applying)]));
+        AssertHostUntouched();
+    }
+
+    [Fact]
+    public void Early_rollback_due_is_noop()
+    {
+        var history = After([], Engine().Approve(Action(LockoutAction), Id, [], "root"));
+        _persisted.Clear();
+        _lockout.Calls.Clear();
+        _clock.Now = Now + Window - TimeSpan.FromSeconds(1);
+
+        AssertRefused(Engine().RollbackDue(Action(LockoutAction), Id, history));
+        Assert.Empty(_lockout.Calls);
+        Assert.Equal("applied", _host.Files[FakeAction.Target]);
+    }
+
+    [Fact]
+    public void Rollback_due_refuses_advice()
+    {
+        AssertRefused(Engine().RollbackDue(AdviceProposal(), Id, [D(FixStatus.AwaitingConfirm, 20, Now.AddMinutes(-10))]));
+        AssertHostUntouched();
+    }
+
+    [Fact]
+    public void Clock_going_backwards_keeps_order()
+    {
+        var history = After([], Engine().Approve(Action(LockoutAction), Id, [], "root"));
+        _clock.Now = Now.AddHours(-1);
+        var r = Engine().Confirm(Id, history, "mario");
+
+        var d = Assert.Single(r.NewDecisions);
+        Assert.True(d.At >= history[^1].At);
+        Assert.Equal(FixStatus.Done, DecisionLog.Latest(After(history, r), Id)!.Status);
     }
 
     private sealed class SpyAction(string id, System.Action onApply) : IRemediationAction

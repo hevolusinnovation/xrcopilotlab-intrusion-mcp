@@ -4,9 +4,8 @@ namespace XrCopilotLab.Intrusion.Mcp.Core.Remediation;
 
 /// <param name="Ok">True when the request did what was asked.</param>
 /// <param name="NewDecisions">Decisions to append to the decision file, oldest first. Empty on every refusal.</param>
-/// <param name="ScheduleRollback">The caller must start the timer that calls <see cref="RemediationEngine.RollbackDue"/>.</param>
 /// <param name="CancelRollback">The caller must stop that timer.</param>
-public sealed record EngineResult(bool Ok, string Message, IReadOnlyList<FixDecision> NewDecisions, bool ScheduleRollback, bool CancelRollback);
+public sealed record EngineResult(bool Ok, string Message, IReadOnlyList<FixDecision> NewDecisions, bool CancelRollback);
 
 /// <summary>
 /// The only code that changes the host. It trusts nothing it reads from the proposal file: the id is checked against
@@ -17,10 +16,17 @@ public sealed record EngineResult(bool Ok, string Message, IReadOnlyList<FixDeci
 /// <param name="persist">
 /// Called with each decision as soon as it is made, before the next step runs, so an <c>applying</c> line reaches the
 /// decision file before the host is touched. When given, the caller writes decisions through it and must not write
-/// <see cref="EngineResult.NewDecisions"/> a second time.
+/// <see cref="EngineResult.NewDecisions"/> a second time. If it throws before Apply the request is refused with the host
+/// untouched; if it throws after Apply started, the change is rolled back.
+/// </param>
+/// <param name="armRollback">
+/// Starts the timer that will call <see cref="RollbackDue"/> at the given time. For a Lockout action it is called after
+/// the <c>applying</c> line is persisted and before Apply, so a run that dies half-way (dropped SSH session) is still
+/// rolled back. Without it, Lockout actions are refused.
 /// </param>
 public sealed class RemediationEngine(IHostSystem host, IReadOnlyDictionary<string, IRemediationAction> actions,
-    string backupRoot, TimeProvider clock, TimeSpan confirmWindow, Action<FixDecision>? persist = null)
+    string backupRoot, TimeProvider clock, TimeSpan confirmWindow, Action<FixDecision>? persist = null,
+    Action<string, DateTimeOffset>? armRollback = null)
 {
     public const string TimerBy = "timer";
 
@@ -57,26 +63,53 @@ public sealed class RemediationEngine(IHostSystem host, IReadOnlyDictionary<stri
         }
 
         var made = new List<FixDecision>();
-        Record(made, id, FixStatus.Applying, by, null, null, null);
+        DateTimeOffset? rollbackAt = info.Risk == FixRisk.Lockout ? clock.GetUtcNow() + confirmWindow : null;
+        try
+        {
+            Record(made, history, id, FixStatus.Applying, by, null, null, rollbackAt);
+        }
+        catch (Exception ex)
+        {
+            return Refuse("Impossibile registrare la decisione, nulla è stato cambiato: " + ex.Message);
+        }
+
+        if (rollbackAt is { } due)
+        {
+            // The safety net goes up before the host is touched: if this run dies, the timer still puts things back.
+            try
+            {
+                if (armRollback is null) throw new InvalidOperationException("nessun timer disponibile");
+                armRollback(id, due);
+            }
+            catch (Exception ex)
+            {
+                var detail = $"impossibile programmare il ritorno automatico: nulla è stato cambiato ({ex.Message})";
+                var recorded = TryRecord(made, history, id, FixStatus.Failed, by, detail, null, null, out _);
+                return new EngineResult(false, "Non applicata: " + detail + (recorded ? "." : NotRecordedWarning), made, false);
+            }
+        }
 
         var apply = Safe(() => action.Apply(host, backupDir));
-        if (!apply.Ok) return FailAndRollBack(made, action, id, by, "Applicazione non riuscita: " + apply.Detail);
+        if (!apply.Ok) return FailAndRollBack(made, history, action, id, by, "Applicazione non riuscita: " + apply.Detail);
 
         var verify = Safe(() => action.Verify(host));
-        if (!verify.Ok) return FailAndRollBack(made, action, id, by, "Verifica non superata: " + verify.Detail);
+        if (!verify.Ok) return FailAndRollBack(made, history, action, id, by, "Verifica non superata: " + verify.Detail);
 
-        if (info.Risk == FixRisk.Lockout)
+        var final = rollbackAt is null
+            ? (Status: FixStatus.Done, Verification: Verified)
+            : (Status: FixStatus.AwaitingConfirm, Verification: (string?)null);
+        if (!TryRecord(made, history, id, final.Status, by, verify.Detail, final.Verification, rollbackAt, out var error))
+            return FailAndRollBack(made, history, action, id, by,
+                $"Esito non registrato nel file delle decisioni ({error}): per sicurezza la modifica viene annullata");
+
+        if (rollbackAt is not null)
         {
-            var rollbackAt = clock.GetUtcNow() + confirmWindow;
-            Record(made, id, FixStatus.AwaitingConfirm, by, verify.Detail, null, rollbackAt);
             var minutes = (int)Math.Round(confirmWindow.TotalMinutes);
             return new EngineResult(true,
                 $"Applicata. Apri una NUOVA sessione SSH e lancia `xrc-remediate confirm {id}`. Se non ci riesci, fra {minutes} minuti torna tutto com'era.",
-                made, ScheduleRollback: true, CancelRollback: false);
+                made, CancelRollback: false);
         }
-
-        Record(made, id, FixStatus.Done, by, verify.Detail, Verified, null);
-        return new EngineResult(true, "Applicata e verificata.", made, false, false);
+        return new EngineResult(true, "Applicata e verificata.", made, false);
     }
 
     public EngineResult Reject(Proposal? p, string id, IReadOnlyList<FixDecision> history, string by)
@@ -87,8 +120,8 @@ public sealed class RemediationEngine(IHostSystem host, IReadOnlyDictionary<stri
         if (status != FixStatus.Proposed) return Refuse($"Si può rifiutare solo una proposta in attesa (stato {status}).");
 
         var made = new List<FixDecision>();
-        Record(made, id, FixStatus.Rejected, by, null, null, null);
-        return new EngineResult(true, "Proposta rifiutata.", made, false, false);
+        Record(made, history, id, FixStatus.Rejected, by, null, null, null);
+        return new EngineResult(true, "Proposta rifiutata.", made, false);
     }
 
     /// <summary>A person says they followed a free recommendation (kind advice) by hand.</summary>
@@ -102,8 +135,8 @@ public sealed class RemediationEngine(IHostSystem host, IReadOnlyDictionary<stri
         if (status != FixStatus.Proposed) return Refuse($"Si può segnare fatta solo una raccomandazione in attesa (stato {status}).");
 
         var made = new List<FixDecision>();
-        Record(made, id, FixStatus.Done, by, null, null, null);
-        return new EngineResult(true, "Raccomandazione segnata come fatta.", made, false, false);
+        Record(made, history, id, FixStatus.Done, by, null, null, null);
+        return new EngineResult(true, "Raccomandazione segnata come fatta.", made, false);
     }
 
     /// <summary>The person proved they can still get in: keep the lockout change and stop the rollback timer.</summary>
@@ -117,27 +150,43 @@ public sealed class RemediationEngine(IHostSystem host, IReadOnlyDictionary<stri
                 : $"Niente da confermare (stato {status ?? FixStatus.Proposed}).");
 
         var made = new List<FixDecision>();
-        Record(made, id, FixStatus.Done, by, "Confermata: accesso verificato da una nuova sessione.", Verified, null);
-        return new EngineResult(true, "Confermata: la modifica resta.", made, false, CancelRollback: true);
+        Record(made, history, id, FixStatus.Done, by, "Confermata: accesso verificato da una nuova sessione.", Verified, null);
+        return new EngineResult(true, "Confermata: la modifica resta.", made, CancelRollback: true);
     }
 
-    /// <summary>Called by the rollback timer: nobody confirmed in time, put everything back.</summary>
+    /// <summary>
+    /// Called by the rollback timer. From <c>awaiting-confirm</c> once <c>RollbackAt</c> has passed (nobody confirmed);
+    /// from <c>applying</c> of a Lockout action at any time (the run that armed the timer died half-way).
+    /// </summary>
     public EngineResult RollbackDue(Proposal? p, string id, IReadOnlyList<FixDecision> history)
     {
         if (!ValidId(id)) return BadId();
-        var status = DecisionLog.Latest(history, id)?.Status;
-        if (status != FixStatus.AwaitingConfirm) return Refuse($"Niente da annullare (stato {status ?? FixStatus.Proposed}).");
-        if (!Matches(p, id) || ActionFor(p!) is not { } action) return NotFound();
+        if (!Matches(p, id)) return NotFound();
+        if (p!.Kind != FixKinds.Action) return Refuse("Una raccomandazione libera non ha nulla da annullare.");
+        if (ActionFor(p) is not { } action) return Refuse("Azione non disponibile nell'esecutore: va annullata a mano.");
+
+        var latest = DecisionLog.Latest(history, id);
+        string why;
+        if (latest?.Status == FixStatus.AwaitingConfirm)
+        {
+            if (latest.RollbackAt is { } at && clock.GetUtcNow() < at)
+                return Refuse($"Non ancora: il ritorno automatico è previsto alle {at:u}.");
+            why = "Nessuna conferma in tempo";
+        }
+        else if (latest?.Status == FixStatus.Applying && FixCatalog.Find(p.ActionId)?.Risk == FixRisk.Lockout)
+            why = "Applicazione interrotta a metà";
+        else
+            return Refuse($"Niente da annullare (stato {latest?.Status ?? FixStatus.Proposed}).");
 
         var made = new List<FixDecision>();
         var rb = Safe(() => action.Rollback(host, BackupDir(id)));
         if (!rb.Ok)
         {
-            Record(made, id, FixStatus.Failed, TimerBy, "Ripristino automatico non riuscito: " + rb.Detail, null, null);
-            return new EngineResult(false, "Ripristino non riuscito: controlla il server a mano. " + rb.Detail, made, false, false);
+            Record(made, history, id, FixStatus.Failed, TimerBy, $"{why}: ripristino automatico non riuscito: {rb.Detail}", null, null);
+            return new EngineResult(false, "Ripristino non riuscito: controlla il server a mano. " + rb.Detail, made, false);
         }
-        Record(made, id, FixStatus.RolledBack, TimerBy, "Nessuna conferma in tempo: " + rb.Detail, null, null);
-        return new EngineResult(true, "Nessuna conferma in tempo: tutto è tornato com'era.", made, false, false);
+        Record(made, history, id, FixStatus.RolledBack, TimerBy, $"{why}: {rb.Detail}", null, null);
+        return new EngineResult(true, $"{why}: tutto è tornato com'era.", made, false);
     }
 
     /// <summary>
@@ -158,29 +207,56 @@ public sealed class RemediationEngine(IHostSystem host, IReadOnlyDictionary<stri
         if (!rb.Ok) return Refuse("Ripristino non riuscito, lo stato non cambia: controlla il server e riprova. " + rb.Detail);
 
         var made = new List<FixDecision>();
-        Record(made, id, FixStatus.Undone, by, rb.Detail, null, null);
-        return new EngineResult(true, "Modifica annullata: tutto è tornato com'era.", made, false, false);
+        Record(made, history, id, FixStatus.Undone, by, rb.Detail, null, null);
+        return new EngineResult(true, "Modifica annullata: tutto è tornato com'era.", made, false);
     }
 
     private const string Verified = "verified";
 
-    private EngineResult FailAndRollBack(List<FixDecision> made, IRemediationAction action, string id, string by, string why)
+    private const string NotRecordedWarning =
+        ". ATTENZIONE: l'esito non è stato registrato nel file delle decisioni, che potrebbe ancora dire «applying»: controlla il server.";
+
+    private EngineResult FailAndRollBack(List<FixDecision> made, IReadOnlyList<FixDecision> history, IRemediationAction action,
+        string id, string by, string why)
     {
         var rb = Safe(() => action.Rollback(host, BackupDir(id)));
         var detail = rb.Ok ? $"{why}. Ripristino eseguito: {rb.Detail}" : $"{why}. Ripristino non riuscito: {rb.Detail}";
-        Record(made, id, FixStatus.Failed, by, detail, null, null);
+        var recorded = TryRecord(made, history, id, FixStatus.Failed, by, detail, null, null, out _);
         var message = rb.Ok
-            ? $"{why}. Tutto è tornato com'era."
+            ? $"{why}. Tutto è tornato com'era"
             : $"{why}. Ripristino non riuscito: controlla il server a mano. {rb.Detail}";
-        return new EngineResult(false, message, made, false, false);
+        return new EngineResult(false, message + (recorded ? "." : NotRecordedWarning), made, false);
     }
 
-    private void Record(List<FixDecision> made, string id, string status, string by, string? detail, string? verification,
-        DateTimeOffset? rollbackAt)
+    /// <summary>
+    /// Stamps the decision no earlier than the latest one for this id (history and this call), so a clock stepping back
+    /// cannot reorder them; persists it first and keeps it only if that worked.
+    /// </summary>
+    private void Record(List<FixDecision> made, IReadOnlyList<FixDecision> history, string id, string status, string by,
+        string? detail, string? verification, DateTimeOffset? rollbackAt)
     {
-        var d = new FixDecision(id, status, clock.GetUtcNow(), by, detail, verification, rollbackAt);
-        made.Add(d);
+        var at = clock.GetUtcNow();
+        if (DecisionLog.Latest(history, id) is { } h && h.At > at) at = h.At;
+        if (made.Count > 0 && made[^1].At > at) at = made[^1].At;
+        var d = new FixDecision(id, status, at, by, detail, verification, rollbackAt);
         persist?.Invoke(d);
+        made.Add(d);
+    }
+
+    private bool TryRecord(List<FixDecision> made, IReadOnlyList<FixDecision> history, string id, string status, string by,
+        string? detail, string? verification, DateTimeOffset? rollbackAt, out string? error)
+    {
+        try
+        {
+            Record(made, history, id, status, by, detail, verification, rollbackAt);
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
     }
 
     /// <summary>The current status: the latest decision, else proposed or expired by age (as the page shows it).</summary>
@@ -212,5 +288,5 @@ public sealed class RemediationEngine(IHostSystem host, IReadOnlyDictionary<stri
 
     private static EngineResult BadId() => Refuse("Id non valido: deve essere fix- seguito da 12 cifre esadecimali minuscole.");
     private static EngineResult NotFound() => Refuse("Proposta non trovata.");
-    private static EngineResult Refuse(string message) => new(false, message, [], false, false);
+    private static EngineResult Refuse(string message) => new(false, message, [], false);
 }
