@@ -60,7 +60,7 @@ public sealed class FixToolsTests : IDisposable
         Assert.Contains("\"status\":\"proposed\"", json);
         Assert.Matches("\"id\":\"fix-[0-9a-f]{12}\"", json);
         Assert.Contains("sudo xrc-remediate approve fix-", json);
-        Assert.Contains("\"untrusted\":{\"fields\":[\"title\",\"reason\",\"recommendation\",\"command\"]", json);
+        Assert.Contains("\"untrusted\":{\"fields\":[\"title\",\"reason\",\"recommendation\",\"command\",\"findingId\",\"source\",\"proposedBy\"]", json);
 
         var again = System.Text.Json.JsonSerializer.Serialize(tools.ProposeFix(FixKinds.Action, "enable-auto-updates", reason: "updates are off"), System.Text.Json.JsonSerializerOptions.Web);
         Assert.Contains("\"created\":false", again);
@@ -112,6 +112,17 @@ public sealed class FixToolsTests : IDisposable
         using var doc = System.Text.Json.JsonDocument.Parse(json);
         Assert.Equal(6, doc.RootElement.GetProperty("actions").GetArrayLength());
         Assert.False(doc.RootElement.GetProperty("executorInstalled").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(int.MaxValue)]
+    [InlineData(1_000_000)]
+    public void Huge_hours_are_clamped_not_an_error(int hours)
+    {
+        var (tools, _) = Build(KeyRoles.Propose);
+        tools.ProposeFix(FixKinds.Action, "enable-auto-updates", reason: "updates are off");
+
+        Assert.Single(tools.FixesList(hours: hours).Items);
     }
 
     private sealed class FakeClock(DateTimeOffset now) : TimeProvider

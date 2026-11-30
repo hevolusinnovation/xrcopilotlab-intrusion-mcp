@@ -49,4 +49,20 @@ public sealed class ProposalStoreTests : IDisposable
         Assert.False(created);
         Assert.Equal(new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc), File.GetLastWriteTimeUtc(store.Path!));
     }
+
+    [Fact]
+    public void Corrupt_file_is_moved_aside_never_overwritten()
+    {
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, "proposals.json");
+        File.WriteAllText(path, "{ not json");
+
+        var store = Open();
+        var (_, created) = store.Propose(Req(), "mcp", "client-1", new DateTimeOffset(2026, 11, 30, 10, 0, 0, TimeSpan.Zero), _none);
+
+        Assert.True(created);
+        var bad = Assert.Single(Directory.GetFiles(_dir, "proposals.json.bad-*"));
+        Assert.Equal("{ not json", File.ReadAllText(bad));
+        Assert.Single(Open().List(new DateTimeOffset(2026, 11, 30, 11, 0, 0, TimeSpan.Zero), null));
+    }
 }

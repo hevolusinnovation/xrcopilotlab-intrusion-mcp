@@ -86,6 +86,13 @@ public class FixRegistryTests
     }
 
     [Fact]
+    public void Untrusted_fields_cover_everything_the_proposer_wrote()
+    {
+        foreach (var field in new[] { "title", "reason", "recommendation", "command", "findingId", "source", "proposedBy" })
+            Assert.Contains(field, FixRegistry.ClientText.Fields);
+    }
+
+    [Fact]
     public void Advice_proposal_gets_done_command_and_verification()
     {
         var item = Assert.Single(Merge([AdviceProposal()]).Items);

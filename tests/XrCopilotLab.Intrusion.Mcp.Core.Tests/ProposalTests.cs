@@ -116,12 +116,66 @@ public class ProposalTests
     public void List_is_newest_first_and_trimmed()
     {
         var l = new ProposalLedger(2);
-        Propose(l, Action("enable-auto-updates"), T0);
+        var (first, _) = Propose(l, Action("enable-auto-updates"), T0);
         Propose(l, Action("ssh-disable-root-login"), T0.AddHours(1));
-        Propose(l, Action("nginx-modern-tls"), T0.AddHours(2));
+        Propose(l, Action("nginx-modern-tls"), T0.AddHours(2), new HashSet<string> { first.Id });
         var list = l.List(T0.AddHours(3), null);
         Assert.Equal(2, list.Count);
         Assert.Equal("nginx-modern-tls", list[0].ActionId);
         Assert.Single(l.List(T0.AddHours(3), 1));
+    }
+
+    [Fact]
+    public void Open_proposals_are_never_trimmed_new_ones_are_refused()
+    {
+        var l = new ProposalLedger(2);
+        var (a, _) = Propose(l, Action("enable-auto-updates"), T0);
+        var (b, _) = Propose(l, Action("ssh-disable-root-login"), T0.AddHours(1));
+
+        var ex = Assert.Throws<ProposalValidationException>(() => Propose(l, Action("nginx-modern-tls"), T0.AddHours(2)));
+
+        Assert.Contains("too many open proposals", ex.Message);
+        Assert.Equal([b.Id, a.Id], l.List(T0.AddHours(3), null).Select(p => p.Id));
+    }
+
+    [Fact]
+    public void Closed_proposals_go_before_open_ones()
+    {
+        var l = new ProposalLedger(2);
+        var (a, _) = Propose(l, Action("enable-auto-updates"), T0);
+        var (b, _) = Propose(l, Action("ssh-disable-root-login"), T0.AddHours(1));
+
+        // The newer one is closed, the older still open: the closed one goes.
+        var (c, created) = Propose(l, Action("nginx-modern-tls"), T0.AddHours(2), new HashSet<string> { b.Id });
+
+        Assert.True(created);
+        Assert.Equal([c.Id, a.Id], l.List(T0.AddHours(3), null).Select(p => p.Id));
+    }
+
+    [Fact]
+    public void Long_expired_proposals_can_be_trimmed()
+    {
+        var l = new ProposalLedger(1);
+        Propose(l, Action("enable-auto-updates"), T0);
+
+        var (c, created) = Propose(l, Action("nginx-modern-tls"), T0.AddDays(9));
+
+        Assert.True(created);
+        Assert.Equal([c.Id], l.List(T0.AddDays(9), null).Select(p => p.Id));
+    }
+
+    [Fact]
+    public void Load_drops_bad_and_duplicate_ids()
+    {
+        var l = new ProposalLedger(10);
+        var good = new Proposal("fix-0123456789ab", FixKinds.Action, "enable-auto-updates", null, "High", "t", "r", null, null, "mcp", "c", T0);
+        l.LoadFrom([
+            good,
+            good with { Id = "fix-bad\u001b[2J" },
+            good with { Id = "fix-00000000000c" },
+            good with { Id = "fix-00000000000c", ActionId = "nginx-modern-tls" },
+        ]);
+
+        Assert.Equal([good.Id], l.List(T0, null).Select(p => p.Id));
     }
 }

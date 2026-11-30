@@ -16,13 +16,17 @@ public sealed class FixQueries(ProposalStore proposals, RemediationOptions optio
 {
     private bool _warned;
 
+    /// <summary>The longest look-back, as for the other endpoints (30 days).</summary>
+    public const int MaxHours = 720;
+
     public bool ExecutorInstalled => File.Exists(options.ExecutorPath);
 
     public FixesResult Fixes(DateTimeOffset now, int? hours)
     {
         var result = Merge(now, proposals.List(now, null), advice.List(now, null));
         if (hours is not > 0) return result;
-        var since = now.AddHours(-hours.Value);
+        // Clamped like the other endpoints: a huge value is "everything", never an overflow.
+        var since = now.AddHours(-Math.Min(hours.Value, MaxHours));
         return result with { Items = result.Items.Where(i => i.ProposedAt >= since).ToList() };
     }
 

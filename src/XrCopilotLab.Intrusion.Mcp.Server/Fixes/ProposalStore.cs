@@ -25,6 +25,7 @@ public sealed class ProposalStore
     private readonly ProposalLedger _ledger;
     private readonly ILogger<ProposalStore> _log;
     private readonly object _io = new();
+    private bool _readOnly;
 
     public ProposalStore(RemediationOptions options, ILogger<ProposalStore> log)
     {
@@ -51,29 +52,61 @@ public sealed class ProposalStore
 
     internal static string NewId() => "fix-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
 
+    /// <summary>
+    /// Reads the saved proposals. A file that cannot be parsed is moved aside as <c>.bad-&lt;timestamp&gt;</c> before
+    /// anything is saved, so it is never silently overwritten; if it cannot be moved, nothing is saved at all.
+    /// </summary>
     private void Load()
     {
         if (Path is null || !File.Exists(Path)) return;
+        string text;
         try
         {
-            var items = JsonSerializer.Deserialize<List<Proposal>>(File.ReadAllText(Path), Json);
-            if (items is not null) _ledger.LoadFrom(items);
+            text = File.ReadAllText(Path);
         }
         catch (Exception ex)
         {
-            _log.LogWarning("Cannot read the proposals file {Path}: {Error}", Path, ex.Message);
+            _log.LogWarning("Cannot read the proposals file {Path}: {Error}; it will not be overwritten", Path, ex.Message);
+            _readOnly = true;
+            return;
+        }
+
+        try
+        {
+            var items = JsonSerializer.Deserialize<List<Proposal>>(text, Json);
+            if (items is not null) _ledger.LoadFrom(items);
+        }
+        catch (JsonException ex)
+        {
+            var aside = $"{Path}.bad-{DateTime.UtcNow:yyyyMMddHHmmss}";
+            try
+            {
+                File.Move(Path, aside);
+                _log.LogWarning("The proposals file {Path} is damaged ({Error}): moved to {Aside}, starting empty", Path, ex.Message, aside);
+            }
+            catch (Exception moveError)
+            {
+                _log.LogWarning("The proposals file {Path} is damaged ({Error}) and cannot be moved aside ({MoveError}): it will not be overwritten",
+                    Path, ex.Message, moveError.Message);
+                _readOnly = true;
+            }
         }
     }
 
     private void Save()
     {
-        if (Path is null) return;
+        if (Path is null || _readOnly) return;
         try
         {
             lock (_io)
             {
                 var tmp = Path + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(_ledger.Snapshot(), Json));
+                // Flushed to disk before the rename: a crash leaves the old file or the new one, never an empty one.
+                using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    JsonSerializer.Serialize(stream, _ledger.Snapshot(), Json);
+                    stream.Flush(flushToDisk: true);
+                }
                 File.Move(tmp, Path, overwrite: true);
             }
         }

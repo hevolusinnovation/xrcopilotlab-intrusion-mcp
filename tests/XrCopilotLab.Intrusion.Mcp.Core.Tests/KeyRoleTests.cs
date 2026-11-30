@@ -20,4 +20,13 @@ public class KeyRoleTests
         var ex = Assert.Throws<InvalidOperationException>(options.Validate);
         Assert.Contains("approve", ex.Message);
     }
+
+    [Fact]
+    public void Effective_roles_keep_only_known_read_key_roles()
+    {
+        // A configuration reload skips Validate: an unknown role must still grant nothing.
+        var roles = new ApiKeyEntry { Roles = ["approve", " Propose ", "admin", "propose"] }.EffectiveRoles();
+        Assert.Equal(["query", "propose"], roles);
+        Assert.All(roles, r => Assert.Contains(r, KeyRoles.ReadKeyRoles));
+    }
 }

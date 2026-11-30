@@ -3,8 +3,10 @@ using XrCopilotLab.Intrusion.Mcp.Core.Advice;
 namespace XrCopilotLab.Intrusion.Mcp.Core.Fixes;
 
 /// <summary>
-/// The in-memory ledger of proposed fixes: validate, de-duplicate open catalogue actions, keep the newest N.
-/// It does not know decisions: the caller passes the ids already closed. No I/O. Thread-safe.
+/// The in-memory ledger of proposed fixes: validate, de-duplicate open catalogue actions, keep at most N. Only closed
+/// proposals (or ones long past their expiry) make room: an open one is never dropped, so a flood of proposals cannot
+/// push a fix in progress out of the file; when N are open, new proposals are refused. It does not know decisions:
+/// the caller passes the ids already closed. No I/O. Thread-safe.
 /// </summary>
 public sealed class ProposalLedger(int maxItems)
 {
@@ -12,13 +14,18 @@ public sealed class ProposalLedger(int maxItems)
     private readonly List<Proposal> _items = []; // oldest first
     private readonly int _max = maxItems > 0 ? maxItems : ProposalLimits.DefaultMaxItems;
 
+    /// <summary>
+    /// Replaces the content with what was saved. An id that is not the server's own form, or that appears more than
+    /// once, is dropped: such an entry was not written by this server.
+    /// </summary>
     public void LoadFrom(IEnumerable<Proposal> items)
     {
+        var valid = items.Where(p => p is not null && p.Id is not null && ProposalLimits.IdPattern.IsMatch(p.Id)).ToList();
+        var twice = valid.GroupBy(p => p.Id, StringComparer.Ordinal).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
         lock (_gate)
         {
             _items.Clear();
-            _items.AddRange(items);
-            Trim();
+            _items.AddRange(valid.Where(p => !twice.Contains(p.Id)));
         }
     }
 
@@ -36,9 +43,13 @@ public sealed class ProposalLedger(int maxItems)
                 if (open is not null) return (open, false);
             }
 
+            MakeRoom(now, closedIds);
+            if (_items.Count >= _max)
+                throw new ProposalValidationException(
+                    $"too many open proposals ({_items.Count}): a person must decide some on the server (xrc-remediate) before new ones are accepted");
+
             var item = v with { Id = newId(), Source = source, ProposedBy = proposedBy, ProposedAt = now };
             _items.Add(item);
-            Trim();
             return (item, true);
         }
     }
@@ -69,9 +80,24 @@ public sealed class ProposalLedger(int maxItems)
         lock (_gate) return _items.ToList();
     }
 
-    private void Trim()
+    /// <summary>
+    /// Drops, oldest first, closed proposals and then those a day past their expiry (open by the ledger's knowledge,
+    /// but long dead), until there is room for one more. Open proposals stay.
+    /// </summary>
+    private void MakeRoom(DateTimeOffset now, ISet<string> closedIds)
     {
-        while (_items.Count > _max) _items.RemoveAt(0);
+        foreach (var removable in new Func<Proposal, bool>[]
+                 {
+                     x => closedIds.Contains(x.Id),
+                     x => now - x.ProposedAt > ProposalLimits.Expiry + TimeSpan.FromDays(1),
+                 })
+        {
+            for (var i = 0; i < _items.Count && _items.Count >= _max;)
+            {
+                if (removable(_items[i])) _items.RemoveAt(i);
+                else i++;
+            }
+        }
     }
 
     private static Proposal Validate(ProposalRequest r)

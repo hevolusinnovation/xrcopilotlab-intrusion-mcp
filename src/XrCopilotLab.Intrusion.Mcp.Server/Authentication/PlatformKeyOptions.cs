@@ -65,7 +65,11 @@ public sealed class ApiKeyEntry
     /// <summary>Roles of the key (<c>ApiKeys:Keys:n:Roles:0</c>). Empty means query only, as before roles existed.</summary>
     public List<string> Roles { get; set; } = [];
 
-    /// <summary>The roles the key really has: <c>query</c> always, plus the others listed (no duplicates).</summary>
+    /// <summary>
+    /// The roles the key really has: <c>query</c> always, plus the others listed that are read-key roles (no
+    /// duplicates). Unknown roles grant nothing even when a configuration reload skipped <see cref="ApiKeyOptions.Validate"/>.
+    /// </summary>
     public IReadOnlyList<string> EffectiveRoles() =>
-        [KeyRoles.Query, .. Roles.Select(r => r.Trim().ToLowerInvariant()).Where(r => r != KeyRoles.Query).Distinct()];
+        [KeyRoles.Query, .. Roles.Select(r => r.Trim().ToLowerInvariant())
+            .Where(r => r != KeyRoles.Query && KeyRoles.ReadKeyRoles.Contains(r)).Distinct()];
 }
