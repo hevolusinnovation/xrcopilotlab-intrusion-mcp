@@ -2,7 +2,9 @@ using XrCopilotLab.Intrusion.Mcp.Core.Advice;
 using XrCopilotLab.Intrusion.Mcp.Core.Guard;
 using XrCopilotLab.Intrusion.Mcp.Core.Queries;
 using XrCopilotLab.Intrusion.Mcp.Server.Advice;
+using XrCopilotLab.Intrusion.Mcp.Core.Fixes;
 using XrCopilotLab.Intrusion.Mcp.Server.Authentication;
+using XrCopilotLab.Intrusion.Mcp.Server.Fixes;
 using XrCopilotLab.Intrusion.Mcp.Server.Sources;
 
 namespace XrCopilotLab.Intrusion.Mcp.Server;
@@ -93,6 +95,34 @@ public static class RestApi
             store.MarkDone(id, clock.GetUtcNow())
                 ? Results.Ok(new { id = id.Trim(), status = AdviceLimits.StatusDone })
                 : Results.NotFound());
+
+        // Approved fixes: any key reads the list; only a key with the propose role proposes. Nothing here applies anything:
+        // a person approves over SSH with xrc-remediate.
+        var fixes = api.MapGroup("/fixes");
+
+        fixes.MapGet("", (FixQueries f, TimeProvider clock, int? hours) => f.Fixes(clock.GetUtcNow(), hours));
+
+        fixes.MapGet("/catalog", (FixQueries f) => new { executorInstalled = f.ExecutorInstalled, actions = FixCatalog.All });
+
+        fixes.MapGet("/{id}", (string id, FixQueries f, TimeProvider clock) =>
+            f.Find(id, clock.GetUtcNow()) is { } view ? Results.Ok(view) : Results.NotFound());
+
+        fixes.MapPost("", (ProposalRequest body, HttpContext http, FixQueries f, TimeProvider clock) =>
+        {
+            try
+            {
+                var (view, created) = f.Propose(body, http.User, "api", clock.GetUtcNow());
+                return Results.Json(view, statusCode: created ? StatusCodes.Status201Created : StatusCodes.Status200OK);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+            }
+            catch (ProposalValidationException ex)
+            {
+                return Results.Problem(detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            }
+        }).RequireAuthorization(KeyPolicies.Propose).AddEndpointFilter(RejectOversized);
     }
 
     private static async Task<IResult> Answer<T>(HttpContext http, QueryScope scope, TimeProvider clock, string? host, CancellationToken ct,

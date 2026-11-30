@@ -20,6 +20,7 @@ using XrCopilotLab.Intrusion.Mcp.Server.Agent;
 using XrCopilotLab.Intrusion.Mcp.Server.Audit;
 using XrCopilotLab.Intrusion.Mcp.Server.Authentication;
 using XrCopilotLab.Intrusion.Mcp.Server.Collector;
+using XrCopilotLab.Intrusion.Mcp.Server.Fixes;
 using XrCopilotLab.Intrusion.Mcp.Server.Sources;
 using XrCopilotLab.Intrusion.Mcp.Server.Tools;
 
@@ -132,6 +133,16 @@ if (!server.IsCollector)
     builder.Services.AddSingleton<GuardQueries>();
     builder.Services.AddSingleton(builder.Configuration.GetSection(AdviceOptions.SectionName).Get<AdviceOptions>() ?? new AdviceOptions());
     builder.Services.AddSingleton<AdviceStore>();
+    // Proposed fixes: stored here, decided only by a person with xrc-remediate on the server.
+    builder.Services.AddSingleton(builder.Configuration.GetSection(RemediationOptions.SectionName).Get<RemediationOptions>() ?? new RemediationOptions());
+    builder.Services.AddSingleton<ProposalStore>();
+    builder.Services.AddSingleton(sp =>
+    {
+        var guard = sp.GetRequiredService<GuardQueries>();
+        var queries = sp.GetRequiredService<IntrusionQueries>();
+        return new FixQueries(sp.GetRequiredService<ProposalStore>(), sp.GetRequiredService<RemediationOptions>(), sp.GetRequiredService<AdviceStore>(),
+            now => guard.Posture(now, queries.Resolve(now, GuardQueries.DefaultPostureHours, null, null)).Findings);
+    });
 }
 builder.Services.AddScoped<IntrusionTools>();
 
