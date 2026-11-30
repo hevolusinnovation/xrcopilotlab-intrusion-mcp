@@ -5,11 +5,15 @@ namespace XrCopilotLab.Intrusion.Mcp.Core.Remediation.Actions;
 /// <summary>
 /// Turns the toolkit's ModSecurity from detection only to blocking: <c>SecRuleEngine On</c> in the main file that
 /// <c>install.sh --with modsecurity</c> writes. Only that line changes; the sites' files, and the <c>modsecurity off;</c>
-/// that keeps the toolkit's own API out of the WAF, are not touched.
+/// that keeps the toolkit's own API out of the WAF, are not touched. The precheck reads the configuration nginx really
+/// uses (<c>nginx -T</c>): that file must be loaded, and every server or location proxying to the toolkit's API must
+/// have the WAF off, or blocking would cut XRCopilotLab and the monitoring page off.
 /// </summary>
 public sealed class WafBlockingAction : IRemediationAction
 {
     public const string MainConf = "/etc/modsecurity/xrcopilotlab/main.conf";
+    public const string RulesDirective = "modsecurity_rules_file " + MainConf;
+    private const string Api = "127.0.0.1:8470";
 
     public string Id => "waf-enable-blocking";
 
@@ -17,9 +21,108 @@ public sealed class WafBlockingAction : IRemediationAction
     {
         if (h.ReadFile(MainConf) is not { } conf) return Fail($"{MainConf} non trovato: ModSecurity non è stato installato dal toolkit");
         var engines = Engines(conf);
-        return engines is ["DetectionOnly"]
-            ? Ok("ModSecurity è in sola osservazione (SecRuleEngine DetectionOnly)")
-            : Fail($"{MainConf} non ha una sola riga «SecRuleEngine DetectionOnly» (trovato: {(engines.Count == 0 ? "nessuna" : string.Join(", ", engines))}): va controllato a mano");
+        if (engines is not ["DetectionOnly"])
+            return Fail($"{MainConf} non ha una sola riga «SecRuleEngine DetectionOnly» (trovato: {(engines.Count == 0 ? "nessuna" : string.Join(", ", engines))}): va controllato a mano");
+
+        var dump = h.Run("nginx", "-T");
+        if (dump.ExitCode != 0) return Fail("nginx -T non riesce, non si può leggere la configurazione effettiva: " + Short(dump.Output));
+        return ApiExclusionProblem(dump.Output) is { } problem
+            ? Fail(problem)
+            : Ok("ModSecurity è in sola osservazione, nginx carica le regole del toolkit e l'API del toolkit è esclusa");
+    }
+
+    /// <summary>
+    /// Null when an <c>nginx -T</c> dump loads <see cref="MainConf"/> and every block proxying to the toolkit's API
+    /// gets <c>modsecurity off</c> from itself or the nearest enclosing block that sets it. Otherwise why not, in Italian.
+    /// </summary>
+    internal static string? ApiExclusionProblem(string dump)
+    {
+        var root = new NginxBlock(null);
+        var current = root;
+        var rulesLoaded = false;
+        var proxies = new List<NginxBlock>();
+        var words = new List<string>();
+        foreach (var raw in dump.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            // Each file of the dump starts again at the top: an unbalanced file does not shift the next one.
+            if (line.StartsWith("# configuration file ", StringComparison.Ordinal)) { current = root; words.Clear(); continue; }
+            foreach (var token in Tokens(line))
+            {
+                switch (token)
+                {
+                    case ";":
+                        if (words is ["modsecurity", var value]) current.ModSecurity = value.ToLowerInvariant();
+                        else if (words is ["modsecurity_rules_file", MainConf]) rulesLoaded = true;
+                        else if (words is ["proxy_pass", var target] && target.Contains(Api, StringComparison.Ordinal)) proxies.Add(current);
+                        words.Clear();
+                        break;
+                    case "{":
+                        current = new NginxBlock(current);
+                        words.Clear();
+                        break;
+                    case "}":
+                        current = current.Parent ?? root;
+                        words.Clear();
+                        break;
+                    default:
+                        words.Add(token);
+                        break;
+                }
+            }
+        }
+
+        if (!rulesLoaded)
+            return $"nginx non carica «{RulesDirective}» (nginx -T): il blocco non avrebbe effetto, va controllata a mano l'installazione di ModSecurity (install.sh --with modsecurity)";
+        const string How = "aggiungi «modsecurity off;» nel blocco server che pubblica l'API (come fa dashboard.sh per la pagina di monitoraggio), " +
+                           "poi `sudo nginx -t && sudo systemctl reload nginx`, e riprova";
+        if (proxies.Count == 0)
+            return $"nessun blocco di nginx inoltra a {Api} (l'API del toolkit): non si può verificare che il WAF la escluda. Se l'API passa da nginx, {How}";
+        if (proxies.Any(b => b.Effective() != "off"))
+            return $"un blocco di nginx inoltra a {Api} (l'API del toolkit) senza «modsecurity off;»: con il blocco attivo il WAF fermerebbe anche XRCopilotLab e la pagina. Per rimediare {How}";
+        return null;
+    }
+
+    // The words, quoted strings and ; { } of one line, comments dropped.
+    private static IEnumerable<string> Tokens(string line)
+    {
+        var word = new System.Text.StringBuilder();
+        char quote = '\0';
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (quote != '\0')
+            {
+                if (c == '\\' && i + 1 < line.Length) word.Append(line[++i]);
+                else if (c == quote) quote = '\0';
+                else word.Append(c);
+                continue;
+            }
+            if (c == '#') break;
+            if (c is '"' or '\'') { quote = c; continue; }
+            if (char.IsWhiteSpace(c) || c is ';' or '{' or '}')
+            {
+                if (word.Length > 0) { yield return word.ToString(); word.Clear(); }
+                if (c is ';' or '{' or '}') yield return c.ToString();
+                continue;
+            }
+            word.Append(c);
+        }
+        if (word.Length > 0) yield return word.ToString();
+    }
+
+    private sealed class NginxBlock(NginxBlock? parent)
+    {
+        public NginxBlock? Parent { get; } = parent;
+        public string? ModSecurity { get; set; }
+
+        /// <summary>The nearest <c>modsecurity</c> value, this block first; null when nothing sets it.</summary>
+        public string? Effective()
+        {
+            for (var b = this; b is not null; b = b.Parent)
+                if (b.ModSecurity is { } v) return v;
+            return null;
+        }
     }
 
     public StepResult Apply(IHostSystem h, string backupDir)

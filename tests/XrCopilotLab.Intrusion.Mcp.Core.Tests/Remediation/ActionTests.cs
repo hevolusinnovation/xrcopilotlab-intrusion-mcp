@@ -542,6 +542,81 @@ public class ActionTests
 
     private const string Waf = "# Written by xrcopilotlab\nSecRuleEngine DetectionOnly\nSecRequestBodyAccess On\n";
 
+    private const string RulesLoaded =
+        "# configuration file /etc/nginx/conf.d/xrcopilotlab-modsecurity.conf:\nmodsecurity on;\nmodsecurity_rules_file /etc/modsecurity/xrcopilotlab/main.conf;\n";
+
+    // The monitoring page's site as dashboard.sh writes it: the WAF is off for the whole server.
+    private const string DashboardSite = """
+        # configuration file /etc/nginx/sites-enabled/xrcopilotlab-dashboard:
+        server {
+            listen 8471 ssl;
+            # the WAF watches the sites, not the package's own API { }
+            modsecurity off;
+            location = / { proxy_pass http://127.0.0.1:8470; }
+            location /api/ {
+                limit_except GET { deny all; }
+                proxy_pass http://127.0.0.1:8470;
+            }
+        }
+        """;
+
+    private void NginxDump(string dump) => _h.Commands["nginx -T"] = new CommandResult(0, dump);
+
+    [Fact]
+    public void Waf_precheck_wants_the_rules_loaded_and_the_api_excluded()
+    {
+        _h.Files[WafConf] = Waf;
+        var action = Action("waf-enable-blocking");
+
+        NginxDump(RulesLoaded + DashboardSite);
+        Assert.True(action.Precheck(_h).Ok);
+
+        // The toolkit's file is not what nginx loads: switching it on would change nothing.
+        NginxDump(DashboardSite);
+        var r = action.Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains("modsecurity_rules_file /etc/modsecurity/xrcopilotlab/main.conf", r.Detail);
+
+        // The toolkit's API is not excluded: blocking would cut XRCopilotLab and the page off.
+        NginxDump(RulesLoaded + "server {\n listen 80;\n location /api/ { proxy_pass http://127.0.0.1:8470; }\n}\n");
+        r = action.Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains("modsecurity off;", r.Detail);
+
+        // Switched back on closer to the API.
+        NginxDump(RulesLoaded + "server {\n modsecurity off;\n location /api/ {\n modsecurity on;\n proxy_pass http://127.0.0.1:8470/;\n }\n}\n");
+        Assert.False(action.Precheck(_h).Ok);
+
+        // No server proxies to the API at all: the exclusion cannot be found.
+        NginxDump(RulesLoaded);
+        r = action.Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains("127.0.0.1:8470", r.Detail);
+
+        _h.Commands["nginx -T"] = new CommandResult(1, "nginx: [emerg] broken");
+        Assert.False(action.Precheck(_h).Ok);
+    }
+
+    [Fact]
+    public void Waf_precheck_accepts_the_lab_tunnel_layout()
+    {
+        _h.Files[WafConf] = Waf;
+        NginxDump(RulesLoaded + "# configuration file /etc/nginx/sites-enabled/tunnel:\n" +
+                  File.ReadAllText(RepoFile("lab", "server", "nginx-sites", "tunnel")));
+
+        Assert.True(Action("waf-enable-blocking").Precheck(_h).Ok);
+    }
+
+    private static string RepoFile(params string[] parts)
+    {
+        for (var dir = AppContext.BaseDirectory; dir is not null; dir = Path.GetDirectoryName(dir))
+        {
+            var candidate = Path.Combine([dir, .. parts]);
+            if (File.Exists(candidate)) return candidate;
+        }
+        throw new FileNotFoundException($"{Path.Combine(parts)} not found in any parent of {AppContext.BaseDirectory}");
+    }
+
     [Fact]
     public void Waf_refuses_when_not_detection_only()
     {
@@ -554,6 +629,7 @@ public class ActionTests
         Assert.Contains("DetectionOnly", r.Detail);
 
         _h.Files[WafConf] = Waf;
+        NginxDump(RulesLoaded + DashboardSite);
         Assert.True(action.Precheck(_h).Ok);
     }
 
@@ -663,6 +739,19 @@ public class ActionTests
         Assert.Contains("rimesso il contenuto precedente", r.Detail);
         Assert.Equal(original, _h.Files[target]);
         Assert.Empty(_h.Ran);
+    }
+
+    [Fact]
+    public void Torn_apply_write_keeps_the_file_when_the_saved_copy_is_unreadable()
+    {
+        // An earlier attempt left the marker, but the copy itself is gone: the put-back must not delete the file.
+        _h.Files[WafConf] = Waf;
+        _h.Files[Backup + "/main.conf.ok"] = "";
+
+        var r = Action("waf-enable-blocking").Apply(new TornWrites(_h, WafConf), Backup);
+
+        Assert.False(r.Ok);
+        Assert.Equal(Waf, _h.Files[WafConf]);
     }
 
     [Fact]

@@ -29,6 +29,7 @@ internal static class ActionSteps
     public static StepResult SaveAndWrite(IHostSystem h, string backupDir, string path, string content)
     {
         var b = new Backup(backupDir, path);
+        string? current;
         try
         {
             if (!h.Exists(b.Ok) && !h.Exists(b.Absent))
@@ -43,12 +44,15 @@ internal static class ActionSteps
                 if (!h.Exists(b.Ok) && !h.Exists(b.Absent)) return Fail($"impossibile registrare la copia di {path}, nulla è stato cambiato");
             }
             h.WriteFile(b.Applied, Hash(content));
+            // What a torn write puts back: the file as it is right now, read just before the write (null only when
+            // it really is not there). Not the saved copy: it may be unreadable, and a null would delete the file.
+            current = h.ReadFile(path);
         }
         catch (Exception ex)
         {
             return Fail($"impossibile salvare la copia di {path}, nulla è stato cambiato: {ex.Message}");
         }
-        if (WriteOrPutBack(h, path, content, h.Exists(b.Absent) ? null : h.ReadFile(b.Copy)) is { } error)
+        if (WriteOrPutBack(h, path, content, current) is { } error)
             return Fail($"scrittura di {path} non riuscita: {error}");
         return Ok($"{path} scritto");
     }
