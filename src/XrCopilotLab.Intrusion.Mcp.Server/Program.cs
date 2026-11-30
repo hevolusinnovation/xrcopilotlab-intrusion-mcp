@@ -141,7 +141,8 @@ if (!server.IsCollector)
         var guard = sp.GetRequiredService<GuardQueries>();
         var queries = sp.GetRequiredService<IntrusionQueries>();
         return new FixQueries(sp.GetRequiredService<ProposalStore>(), sp.GetRequiredService<RemediationOptions>(), sp.GetRequiredService<AdviceStore>(),
-            now => guard.Posture(now, queries.Resolve(now, GuardQueries.DefaultPostureHours, null, null)).Findings);
+            now => guard.Posture(now, queries.Resolve(now, GuardQueries.DefaultPostureHours, null, null)).Findings,
+            sp.GetRequiredService<ILogger<FixQueries>>());
     });
 }
 builder.Services.AddScoped<IntrusionTools>();

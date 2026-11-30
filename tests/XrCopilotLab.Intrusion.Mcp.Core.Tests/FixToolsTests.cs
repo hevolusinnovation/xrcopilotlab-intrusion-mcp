@@ -60,6 +60,7 @@ public sealed class FixToolsTests : IDisposable
         Assert.Contains("\"status\":\"proposed\"", json);
         Assert.Matches("\"id\":\"fix-[0-9a-f]{12}\"", json);
         Assert.Contains("sudo xrc-remediate approve fix-", json);
+        Assert.Contains("\"untrusted\":{\"fields\":[\"title\",\"reason\",\"recommendation\",\"command\"]", json);
 
         var again = System.Text.Json.JsonSerializer.Serialize(tools.ProposeFix(FixKinds.Action, "enable-auto-updates", reason: "updates are off"), System.Text.Json.JsonSerializerOptions.Web);
         Assert.Contains("\"created\":false", again);
@@ -89,6 +90,21 @@ public sealed class FixToolsTests : IDisposable
     }
 
     [Fact]
+    public void Hours_filter_drops_older_items()
+    {
+        var (tools, advice) = Build(KeyRoles.Propose);
+        var now = _clock.GetUtcNow();
+        _clock.Now = now.AddHours(-3);
+        advice.Upsert(new AdviceRequest("soc-old", "ssh-root-login", null, "High", "Old", "x", null, "soc", _clock.Now, "soc"), _clock.Now);
+        tools.ProposeFix(FixKinds.Action, "install-fail2ban", reason: "old one");
+        _clock.Now = now;
+        tools.ProposeFix(FixKinds.Action, "enable-auto-updates", reason: "new one");
+        Assert.Equal(3, tools.FixesList().Items.Count);
+        var recent = Assert.Single(tools.FixesList(hours: 1).Items);
+        Assert.Equal("enable-auto-updates", recent.ActionId);
+    }
+
+    [Fact]
     public void Catalog_lists_six_actions()
     {
         var (tools, _) = Build();
@@ -100,6 +116,7 @@ public sealed class FixToolsTests : IDisposable
 
     private sealed class FakeClock(DateTimeOffset now) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 }

@@ -105,7 +105,7 @@ public static class RestApi
         fixes.MapGet("/catalog", (FixQueries f) => new { executorInstalled = f.ExecutorInstalled, actions = FixCatalog.All });
 
         fixes.MapGet("/{id}", (string id, FixQueries f, TimeProvider clock) =>
-            f.Find(id, clock.GetUtcNow()) is { } view ? Results.Ok(view) : Results.NotFound());
+            f.Find(id, clock.GetUtcNow()) is { } view ? Results.Ok(new { fix = view, untrusted = FixRegistry.ClientText }) : Results.NotFound());
 
         fixes.MapPost("", (ProposalRequest body, HttpContext http, FixQueries f, TimeProvider clock) =>
         {

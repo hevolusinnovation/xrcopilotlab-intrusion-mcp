@@ -12,8 +12,10 @@ namespace XrCopilotLab.Intrusion.Mcp.Server.Fixes;
 /// It only reads decisions.json: nothing here applies anything.
 /// </summary>
 public sealed class FixQueries(ProposalStore proposals, RemediationOptions options, AdviceStore advice,
-    Func<DateTimeOffset, IReadOnlyList<PostureFinding>> findings)
+    Func<DateTimeOffset, IReadOnlyList<PostureFinding>> findings, ILogger<FixQueries>? log = null)
 {
+    private bool _warned;
+
     public bool ExecutorInstalled => File.Exists(options.ExecutorPath);
 
     public FixesResult Fixes(DateTimeOffset now, int? hours)
@@ -45,7 +47,11 @@ public sealed class FixQueries(ProposalStore proposals, RemediationOptions optio
     private IReadOnlyList<FixDecision> Decisions()
     {
         try { return File.Exists(options.DecisionsPath) ? DecisionLog.Parse(File.ReadAllText(options.DecisionsPath)) : []; }
-        catch { return []; }
+        catch (Exception ex)
+        {
+            if (!_warned) { _warned = true; log?.LogWarning("Cannot read the decisions file {Path}: {Error}", options.DecisionsPath, ex.Message); }
+            return [];
+        }
     }
 
     private HashSet<string> ClosedIds()
