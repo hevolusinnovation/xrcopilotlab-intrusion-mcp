@@ -26,6 +26,30 @@ public sealed class LinuxHostSystemTests : IDisposable
     }
 
     [Fact]
+    public void WriteFile_through_a_link_writes_the_target_and_keeps_the_link()
+    {
+        var target = Path.Combine(_dir, "sites-available.conf");
+        var link = Path.Combine(_dir, "sites-enabled.conf");
+        File.WriteAllText(target, "old");
+        File.CreateSymbolicLink(link, target);
+
+        _host.WriteFile(link, "new");
+
+        Assert.Equal(target, new FileInfo(link).LinkTarget);
+        Assert.Equal("new", File.ReadAllText(target));
+    }
+
+    [Fact]
+    public void ListFiles_skips_a_link_loop()
+    {
+        File.WriteAllText(Path.Combine(_dir, "a.conf"), "");
+        File.CreateSymbolicLink(Path.Combine(_dir, "x"), Path.Combine(_dir, "y"));
+        File.CreateSymbolicLink(Path.Combine(_dir, "y"), Path.Combine(_dir, "x"));
+
+        Assert.Equal([Path.Combine(_dir, "a.conf")], _host.ListFiles(_dir));
+    }
+
+    [Fact]
     public void ListFiles_lists_files_and_links_to_files_only()
     {
         File.WriteAllText(Path.Combine(_dir, "a.conf"), "");

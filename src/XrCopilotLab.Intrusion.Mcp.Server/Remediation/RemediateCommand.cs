@@ -34,7 +34,8 @@ public static class RemediateCommand
     public static readonly IReadOnlyList<string> SandboxProperties =
     [
         "PrivateNetwork=yes", "ProtectSystem=strict", "ProtectHome=read-only", "NoNewPrivileges=yes", "PrivateTmp=yes",
-        "ReadWritePaths=/var/lib/xrcopilotlab-remediation -/etc/ssh/sshd_config.d -/etc/nginx -/etc/modsecurity/xrcopilotlab -/etc/apt/apt.conf.d",
+        // nginx -t opens nginx's logs and ModSecurity's audit log: without them the nginx fixes always fail.
+        "ReadWritePaths=/var/lib/xrcopilotlab-remediation -/etc/ssh/sshd_config.d -/etc/nginx -/etc/modsecurity/xrcopilotlab -/etc/apt/apt.conf.d -/var/log/nginx -/var/log/modsecurity",
         "Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin",
     ];
 
@@ -179,16 +180,22 @@ public static class RemediateCommand
                 return new FileStream(path, LinuxHostSystem.Exclusive(FileMode.OpenOrCreate, FileAccess.ReadWrite,
                     UnixFileMode.UserRead | UnixFileMode.UserWrite));
             }
-            catch (IOException) when (DateTime.UtcNow < deadline)
+            catch (IOException ex) when (IsLockHeld(ex))
             {
+                if (DateTime.UtcNow >= deadline) return null;
                 Thread.Sleep(100);
-            }
-            catch (IOException)
-            {
-                return null;
             }
         }
     }
+
+    /// <summary>
+    /// Another process holds the lock: on Unix .NET reports flock's EWOULDBLOCK as an IOException whose HResult is that
+    /// errno (11 on Linux, 35 on macOS); on Windows a sharing or lock violation. Anything else is a real error.
+    /// </summary>
+    private static bool IsLockHeld(IOException ex) =>
+        ex.GetType() == typeof(IOException) && (OperatingSystem.IsWindows()
+            ? (ex.HResult & 0xFFFF) is 32 or 33
+            : ex.HResult == (OperatingSystem.IsLinux() ? 11 : 35));
 
     /// <summary>The copies of the files the actions change: root only (they can hold configuration secrets).</summary>
     private static void CreatePrivateDirectory(string path)
@@ -244,7 +251,8 @@ public static class RemediateCommand
     {
         if (!ProposalLimits.IdPattern.IsMatch(id)) throw new ArgumentException("id non valido", nameof(id));
         var seconds = Math.Max(1L, (long)Math.Ceiling((at - clock.GetUtcNow()).TotalSeconds));
-        var args = new List<string> { "--on-active=" + seconds.ToString(CultureInfo.InvariantCulture), "--unit=" + TimerUnit(id) };
+        // --collect: a rollback that failed must not leave a unit behind that blocks the name.
+        var args = new List<string> { "--on-active=" + seconds.ToString(CultureInfo.InvariantCulture), "--unit=" + TimerUnit(id), "--collect" };
         foreach (var p in SandboxProperties) { args.Add("-p"); args.Add(p); }
         args.AddRange([Binary, "remediate", "rollback-due", id, "--proposals", proposals, "--state", state]);
         var r = host.Run("systemd-run", [.. args]);
@@ -300,7 +308,7 @@ public static class RemediateCommand
         {
             var latest = DecisionLog.Latest(decisions, p.Id);
             var status = latest?.Status ?? (now - p.ProposedAt > ProposalLimits.Expiry ? FixStatus.Expired : FixStatus.Proposed);
-            // Generated text only on this line: xrc-remediate reads the status from it.
+            // Generated text only on this line: a script can read the status from it.
             output.WriteLine($"Stato: {status}");
             output.WriteLine($"  Id: {p.Id}, proposta il {p.ProposedAt:u}.");
             if (latest?.RollbackAt is { } rollbackAt && status == FixStatus.AwaitingConfirm)

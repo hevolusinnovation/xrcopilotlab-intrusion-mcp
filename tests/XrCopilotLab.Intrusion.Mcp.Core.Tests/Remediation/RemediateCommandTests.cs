@@ -178,10 +178,28 @@ public sealed class RemediateCommandTests : IDisposable
         Assert.True(arm >= 0 && apply > arm, string.Join("\n", _host.Events));
         var line = _host.Events[arm];
         Assert.Contains("--on-active=600", line);
+        Assert.Contains(" --collect ", line);
+        Assert.Contains("-/var/log/nginx", line);
         Assert.Contains("-p PrivateNetwork=yes", line);
         Assert.Contains("-p Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin", line);
         Assert.Contains($"remediate rollback-due {LockoutId}", line);
         Assert.Equal([FixStatus.Applying, FixStatus.AwaitingConfirm], Decisions().Select(d => d.Status));
+    }
+
+    [Fact]
+    public void Sandbox_is_the_same_in_the_script()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(dir, "deploy", "linux", "xrc-remediate"))) dir = Path.GetDirectoryName(dir)!;
+        var script = File.ReadAllText(Path.Combine(dir, "deploy", "linux", "xrc-remediate"));
+        var start = script.IndexOf("SANDBOX=(", StringComparison.Ordinal);
+        var block = script[(start + "SANDBOX=(".Length)..script.IndexOf("\n)", start, StringComparison.Ordinal)];
+        var inScript = System.Text.RegularExpressions.Regex.Matches(block, @"-p\s+(""[^""]*""|\S+)")
+            .Select(m => m.Groups[1].Value.Trim('"')).ToList();
+
+        Assert.Equal(RemediateCommand.SandboxProperties, inScript);
+        Assert.Contains(RemediateCommand.SandboxProperties, p => p.StartsWith("ReadWritePaths=", StringComparison.Ordinal)
+            && p.Contains("-/var/log/nginx") && p.Contains("-/var/log/modsecurity"));
     }
 
     [Fact]

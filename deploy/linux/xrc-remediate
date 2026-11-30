@@ -22,10 +22,11 @@ umask 027
 if [[ $EUID -ne 0 ]]; then exec sudo -- "$0" "$@"; fi
 
 BIN=/opt/xrcopilotlab-intrusion-mcp/XrCopilotLab.Intrusion.Mcp.Server
-# The same sandbox as the rollback timers (RemediateCommand.SandboxProperties).
+# The same sandbox as the rollback timers (RemediateCommand.SandboxProperties; a test keeps them equal). nginx -t
+# opens the nginx and ModSecurity logs, hence /var/log.
 SANDBOX=(
   -p PrivateNetwork=yes -p ProtectSystem=strict -p ProtectHome=read-only -p NoNewPrivileges=yes -p PrivateTmp=yes
-  -p "ReadWritePaths=/var/lib/xrcopilotlab-remediation -/etc/ssh/sshd_config.d -/etc/nginx -/etc/modsecurity/xrcopilotlab -/etc/apt/apt.conf.d"
+  -p "ReadWritePaths=/var/lib/xrcopilotlab-remediation -/etc/ssh/sshd_config.d -/etc/nginx -/etc/modsecurity/xrcopilotlab -/etc/apt/apt.conf.d -/var/log/nginx -/var/log/modsecurity"
   -p Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 )
 
@@ -47,12 +48,8 @@ case "$verb" in
     "$BIN" remediate show "$id"
     read -r -p "Procedo? [s/N] " answer
     [[ "$answer" =~ ^[sS]$ ]] || { echo "Nulla è stato cambiato."; exit 1; }
-    decide "$verb" "$id"
-    # The first line of show is the executor's own text, never the proposal's.
-    shown=$("$BIN" remediate show "$id" || true)
-    if [[ "$verb" == approve && "${shown%%$'\n'*}" == "Stato: awaiting-confirm" ]]; then
-      echo "Apri una NUOVA sessione SSH e lancia: sudo xrc-remediate confirm $id. Se non ci riesci, fra 10 minuti torna tutto com'era."
-    fi ;;
+    # A fix on trial: the executor's own answer says to confirm it from a new SSH session.
+    decide "$verb" "$id" ;;
   reject|done|confirm|rollback-due)
     [[ $# -eq 2 ]] || usage
     decide "$verb" "$2" ;;

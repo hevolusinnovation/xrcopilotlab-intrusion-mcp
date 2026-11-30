@@ -20,26 +20,29 @@ public sealed class LinuxHostSystem(TimeSpan? timeout = null) : IHostSystem
     public void WriteFile(string path, string content)
     {
         var full = Path.GetFullPath(path);
+        // Through a symbolic link (sites-enabled -> sites-available): the file it leads to changes, the link stays.
+        if (new FileInfo(full).LinkTarget is not null && new FileInfo(full).ResolveLinkTarget(returnFinalTarget: true) is { } target)
+            full = target.FullName;
         var dir = Path.GetDirectoryName(full) ?? throw new IOException($"{path}: nessuna cartella");
         var tmp = Path.Combine(dir, $".{Path.GetFileName(full)}.xrc-{Guid.NewGuid():N}.tmp");
         var existed = File.Exists(full);
         try
         {
-            using (var stream = new FileStream(tmp, Exclusive(FileMode.CreateNew, FileAccess.Write, DefaultMode)))
+            using (var stream = new FileStream(tmp, Exclusive(FileMode.CreateNew, FileAccess.Write, PrivateMode)))
             {
+                // Owner and mode before the content: the new text is never readable by anyone the old file kept out.
+                if (!OperatingSystem.IsWindows())
+                {
+                    if (existed && OperatingSystem.IsLinux())
+                    {
+                        // .NET has no chown: coreutils copies owner and group from the file being replaced.
+                        var owner = Run("chown", "--reference=" + full, "--", tmp);
+                        if (owner.ExitCode != 0) throw new IOException($"{path}: impossibile mantenere il proprietario: {owner.Output.Trim()}");
+                    }
+                    File.SetUnixFileMode(tmp, existed ? File.GetUnixFileMode(full) : NewFileMode);
+                }
                 stream.Write(Encoding.UTF8.GetBytes(content));
                 stream.Flush(flushToDisk: true);
-            }
-
-            if (existed && !OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(tmp, File.GetUnixFileMode(full));
-                // .NET has no chown: coreutils copies owner and group from the file being replaced.
-                if (OperatingSystem.IsLinux())
-                {
-                    var owner = Run("chown", "--reference=" + full, "--", tmp);
-                    if (owner.ExitCode != 0) throw new IOException($"{path}: impossibile mantenere il proprietario: {owner.Output.Trim()}");
-                }
             }
 
             File.Move(tmp, full, overwrite: true);
@@ -67,10 +70,17 @@ public sealed class LinuxHostSystem(TimeSpan? timeout = null) : IHostSystem
         var files = new List<string>();
         foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
         {
-            var info = new FileInfo(entry);
-            if ((info.Attributes & FileAttributes.Directory) != 0 && info.LinkTarget is null) continue;
-            var target = info.LinkTarget is null ? info : info.ResolveLinkTarget(returnFinalTarget: true);
-            if (target is { Exists: true } && !Directory.Exists(target.FullName)) files.Add(entry);
+            try
+            {
+                var info = new FileInfo(entry);
+                if ((info.Attributes & FileAttributes.Directory) != 0 && info.LinkTarget is null) continue;
+                var target = info.LinkTarget is null ? info : info.ResolveLinkTarget(returnFinalTarget: true);
+                if (target is { Exists: true } && !Directory.Exists(target.FullName)) files.Add(entry);
+            }
+            catch (IOException)
+            {
+                // A link loop, or an entry gone meanwhile: not a file to read.
+            }
         }
         files.Sort(StringComparer.Ordinal);
         return files;
@@ -123,6 +133,6 @@ public sealed class LinuxHostSystem(TimeSpan? timeout = null) : IHostSystem
         return options;
     }
 
-    private const UnixFileMode DefaultMode =
-        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
+    private const UnixFileMode PrivateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    private const UnixFileMode NewFileMode = PrivateMode | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
 }
