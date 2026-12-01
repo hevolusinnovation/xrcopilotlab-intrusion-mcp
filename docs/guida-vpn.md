@@ -340,16 +340,27 @@ sudo xrc-egress status
 Mostra le modalità (osservo o blocco), quanti siti e reti ci sono negli elenchi, l'ultimo aggiornamento e l'esito
 dell'ultima prova.
 
+Cosa cambia sul server, oltre al filtro: l'impostazione `net.ipv4.ip_nonlocal_bind` (e `net.ipv6.ip_nonlocal_bind`)
+diventa `1` per tutto il server, così la pagina di blocco può partire all'avvio prima della VPN. La pagina di blocco
+usa l'nginx che il server ha già acceso: se nginx non c'è o non è attivo, o se le porte 80/443 sono occupate da un
+altro programma, la pagina non viene pubblicata e l'installazione lo dice (il blocco funziona lo stesso, il browser
+mostra un errore di connessione invece della pagina). Se la porta 53 è già usata da un altro programma, o se Unbound
+è già installato con una configurazione vostra, l'installazione si ferma e lo dice.
+
 **Far passare il DNS dal filtro.** Il filtro funziona se i dispositivi chiedono gli indirizzi dei siti al server, che
 ha l'indirizzo `10.88.0.1`:
 
 - **FRITZ!Box** di ogni sede: *Rete locale › Rete › Impostazioni di rete › Impostazioni IPv4* e **Server DNS locale**
   `10.88.0.1`;
-- **telefoni e portatili**: nell'app WireGuard il campo *DNS* deve essere `10.88.0.1`. Le configurazioni create con
-  `xrc-vpn add` dopo l'installazione lo hanno già (nuovo QR code); per un dispositivo già configurato usate
-  `xrc-vpn reissue <nome>`;
+- **telefoni e portatili**: nell'app WireGuard il campo *DNS* deve essere `10.88.0.1`. Se la prova del filtro
+  all'installazione è riuscita (e non avevate già un `VPN_DNS`), le configurazioni create con `xrc-vpn add` dopo
+  l'installazione lo hanno già (nuovo QR code); altrimenti l'installazione dice perché non l'ha cambiato. Per un
+  dispositivo già configurato usate `xrc-vpn reissue <nome>`;
 - **non** scrivete `10.88.0.1` nel *DNS privato* di Android: quello vuole un nome, non un indirizzo, e il telefono
   resterebbe senza internet.
+
+Non c'è un DNS di riserva: i dispositivi che usano `10.88.0.1` restano senza nomi dei siti finché il server (o il suo
+Unbound) è fermo.
 
 **Attivare il blocco.** Per qualche giorno lasciate solo osservare e guardate cosa compare. Poi, collegati al server,
 due azioni da approvare (serve `remediation`; sono quelle del passo 12 di [vps-aruba.md](vps-aruba.md)):

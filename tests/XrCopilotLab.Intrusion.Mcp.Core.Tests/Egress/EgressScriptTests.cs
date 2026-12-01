@@ -94,6 +94,59 @@ public sealed class EgressScriptTests
         Assert.Contains("Wants=xrcopilotlab-egress-sets.service", Guardians);
     }
 
+    [Fact]
+    public void Guardian_installs_rsyslog_and_refuses_a_foreign_unbound_or_port_53()
+    {
+        var body = FunctionBody(Guardians, "guardian_egressfilter");
+        Assert.Matches(@"apt_install [^\n]*\brsyslog\b", body);
+        Assert.Contains("/usr/local/sbin/xrc-egress preflight || return 1", body);
+        Assert.Contains("$UNBOUND_MARKER", body);
+        // The block page uses the nginx the server already runs: never installed or switched on for it.
+        Assert.DoesNotContain("dashboard_nginx", body);
+        Assert.DoesNotContain("systemctl enable nginx", Egress);
+    }
+
+    [Fact]
+    public void Resolver_and_page_are_fenced_off_from_other_interfaces()
+    {
+        var guard = FunctionBody(Egress, "build_input_guard");
+        Assert.Contains("IN_CHAIN=XRCEGRESS-IN", Egress);
+        Assert.Contains("-I INPUT 1 -j \"$IN_CHAIN\"", guard);
+        Assert.Contains("-i $IFACE -j RETURN", guard);
+        Assert.Contains("-i lo -j RETURN", guard); // the host's own live test
+        Assert.Contains("--dport 53 -j DROP", guard);
+        Assert.Contains("--dports 53,80,443 -j DROP", guard);
+        Assert.True(guard.IndexOf("-i lo -j RETURN", StringComparison.Ordinal) < guard.IndexOf("-j DROP", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Vpn_dns_switches_only_after_a_passed_live_test()
+    {
+        var setup = FunctionBody(Egress, "cmd_setup");
+        Assert.True(setup.IndexOf("do_apply", StringComparison.Ordinal) < setup.IndexOf("set_vpn_dns", StringComparison.Ordinal));
+        var dns = FunctionBody(Egress, "set_vpn_dns");
+        var check = dns.IndexOf("[[ \"$PROBE_DNS\" != ok ]]", StringComparison.Ordinal);
+        Assert.True(check >= 0 && check < dns.IndexOf("WG_DNS=%s", StringComparison.Ordinal));
+        Assert.Contains("no fallback resolver", dns);
+    }
+
+    [Fact]
+    public void Firewall_hook_apply_and_update_take_the_lock()
+    {
+        Assert.Matches(@"firewall-hook\)\s*\n\s*exec 9>""\$LOCK""\s*\n\s*flock -w", Egress);
+        Assert.Matches(@"apply\)\s+lock; do_apply", Egress);
+        Assert.Contains("lock\n  build_and_apply \"$tmp\"", FunctionBody(Egress, "cmd_update").Replace("\r", ""));
+    }
+
+    // From "name() {" to the closing brace at the start of a line.
+    private static string FunctionBody(string script, string name)
+    {
+        var start = script.IndexOf(name + "() {", StringComparison.Ordinal);
+        Assert.True(start >= 0, $"{name} not found");
+        var end = script.IndexOf("\n}\n", start, StringComparison.Ordinal);
+        return script[start..end];
+    }
+
     // The heredoc that writes one unit file in guardians.sh.
     private static string UnitText(string name)
     {

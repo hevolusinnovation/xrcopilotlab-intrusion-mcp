@@ -526,6 +526,7 @@ UNIT
 EGRESS_CONF=/etc/xrcopilotlab-egress
 EGRESS_STATE=/var/lib/xrcopilotlab-egress
 EGRESS_LOG=/var/log/xrcopilotlab-egress.log
+UNBOUND_MARKER=/etc/unbound/.xrcopilotlab-managed
 
 guardian_egressfilter() {
   local egress=""
@@ -537,13 +538,31 @@ guardian_egressfilter() {
     echo "egressfilter: the VPN does not let traffic out through this server (WG_EGRESS is not on): run xrc-vpn egress on (or VPN_EGRESS=on), then install again" >&2
     return 1
   fi
-  if installed unbound && installed ipset && installed dnsutils && command -v iptables >/dev/null && command -v curl >/dev/null; then
+  # An Unbound the customer already runs is theirs: its configuration is not rewritten (the marker says this script
+  # set it up). The stock Ubuntu files alone are not a configuration of theirs.
+  if installed unbound && [[ ! -f "$UNBOUND_MARKER" ]]; then
+    local f extra=""
+    for f in /etc/unbound/unbound.conf.d/*.conf; do
+      [[ -e "$f" ]] || continue
+      case "$(basename "$f")" in root-auto-trust-anchor-file.conf|remote-control.conf|xrcopilotlab-egress.conf) ;; *) extra+=" $(basename "$f")" ;; esac
+    done
+    if [[ -n "$extra" ]]; then
+      echo "egressfilter: Unbound is already installed and configured on this server (/etc/unbound/unbound.conf.d:$extra): not touched. Remove that configuration, or install without egressfilter" >&2
+      return 1
+    fi
+  fi
+  command -v ss >/dev/null || apt_install iproute2
+  install -m 0755 "$HERE/xrc-egress" /usr/local/sbin/xrc-egress
+  # Port 53 of the VPN's address must be free (or Unbound's): refused before anything is installed.
+  /usr/local/sbin/xrc-egress preflight || return 1
+
+  if installed unbound && installed ipset && installed dnsutils && installed rsyslog && command -v iptables >/dev/null && command -v curl >/dev/null; then
     echo "egressfilter: already installed"
   else
     echo "egressfilter: installing (Unbound, ipset; observing only, blocking is approved with xrc-remediate)"
-    apt_install unbound ipset dnsutils iptables curl ca-certificates openssl
+    apt_install unbound ipset dnsutils iptables curl ca-certificates openssl rsyslog
   fi
-  command -v nginx >/dev/null || dashboard_nginx || return 1
+  touch "$UNBOUND_MARKER"
   # Ubuntu's unbound-resolvconf would point the server's own DNS at 127.0.0.1, where this Unbound does not answer
   # (it listens on the VPN's address only). The server keeps systemd-resolved as it is.
   if systemctl cat unbound-resolvconf.service >/dev/null 2>&1; then
@@ -554,7 +573,6 @@ guardian_egressfilter() {
   else
     printf '# Written by install.sh --with egressfilter: the server keeps its own DNS.\nRESOLVCONF=false\n' >> /etc/default/unbound
   fi
-  install -m 0755 "$HERE/xrc-egress" /usr/local/sbin/xrc-egress
 
   # Readable by the toolkit's service: the modes, the allow list, the lists and state.json.
   install -d -m 0755 "$EGRESS_CONF" "$EGRESS_STATE"
@@ -581,6 +599,7 @@ guardian_egressfilter() {
   id -u syslog >/dev/null 2>&1 && owner=syslog
   [[ -f "$EGRESS_LOG" ]] || install -m 0640 -o "$owner" -g adm /dev/null "$EGRESS_LOG"
   chown "$owner:adm" "$EGRESS_LOG" && chmod 0640 "$EGRESS_LOG"
+  install -d -m 0755 /etc/rsyslog.d
   cat > /etc/rsyslog.d/20-xrcopilotlab-egress.conf <<CONF
 # Written by install.sh --with egressfilter: what the egress filter blocked (or, observing, would block), for the
 # toolkit. The firewall's lines (XRC-EGRESS) and Unbound's RPZ lines only, nothing else of either.
@@ -589,6 +608,7 @@ if (\$programname == "kernel" and \$msg contains "XRC-EGRESS ") or (\$programnam
     stop
 }
 CONF
+  systemctl restart rsyslog >/dev/null 2>&1 || true
   cat > /etc/logrotate.d/xrcopilotlab-egress <<CONF
 $EGRESS_LOG {
     daily
