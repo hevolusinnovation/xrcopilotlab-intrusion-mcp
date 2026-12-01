@@ -672,16 +672,9 @@ for example `openssl rand -hex 24`, and store only its SHA-256 on the server:
 
 - **Docker** (and the lab): `INTRUSION_MCP_PROPOSE_KEY` in `server.env` (the lab makes `LAB_PROPOSE_KEY` by itself and
   shows it on lab-01's page).
-- **Direct install**, on the server:
-
-  ```bash
-  read -rs -p "propose key: " KEY; echo
-  printf 'ApiKeys__Keys__1__Id=propose\nApiKeys__Keys__1__Hash=%s\nApiKeys__Keys__1__Roles__0=propose\n' \
-    "$(printf '%s' "$KEY" | sha256sum | cut -d' ' -f1)" | sudo tee -a /etc/xrcopilotlab-intrusion-mcp/env >/dev/null
-  sudo systemctl restart xrcopilotlab-intrusion-mcp
-  ```
-
-  (`install.sh --new-key` rewrites that file with the main key only: add these lines again after it.)
+- **Direct install**, from the unpacked package on the server: `sudo ./install.sh --with ... --propose-key` asks for it
+  on the terminal (or `sudo INTRUSION_MCP_PROPOSE_KEY=... ./install.sh --with ...`, unattended). Run it again with
+  `--propose-key` to replace it; `--new-key` replaces only the main key and keeps this one.
 
 A key used only to read (XRCopilotLab's) needs nothing of this: `query` is the default.
 
@@ -1077,7 +1070,7 @@ sudo PUBLIC_URL=https://guardiano.cliente.it/intrusion-mcp ./install.sh
 
 It goes to `/etc/xrcopilotlab-intrusion-mcp/site.env`; a later run without it keeps the file. Remove the file to forget it.
 
-Options: `--new-key` (replace the key), `--no-start` (install without starting, for images built ahead), and
+Options: `--new-key` (replace the key), `--propose-key` (a second key that may also propose fixes), `--no-start` (install without starting, for images built ahead), and
 `--with` to install the security packages the server does not have yet:
 
 ```bash
@@ -1809,7 +1802,8 @@ Options, after `sudo ./install.sh`:
 |---|---|
 | *(none)* | Installs or updates the toolkit and the monitoring page; asks for the key the first time |
 | `--with a,b,c` | Also installs and configures these guardians: `fail2ban`, `crowdsec`, `suricata`, `falco`, `modsecurity`, `wireguard`, `audit`, `remediation`. All in detection mode; UFW is never switched on; `remediation` changes nothing until a person approves a fix |
-| `--new-key` | Replaces the stored key (the old one stops working at once) |
+| `--new-key` | Replaces the stored key (the old one stops working at once); a propose key stays |
+| `--propose-key` | Stores or replaces a second key with the `propose` role (reads and proposes fixes, never decides them), for [Claude Desktop](#connect-claude-desktop); asked on the terminal or from `INTRUSION_MCP_PROPOSE_KEY` |
 | `--no-dashboard` | No monitoring page (and no nginx site for it) |
 | `--no-start` | Installs everything but starts nothing: for a disk image prepared in advance (the VPN key is then made at the first start) |
 

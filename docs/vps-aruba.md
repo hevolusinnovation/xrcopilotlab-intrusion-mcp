@@ -181,13 +181,15 @@ tar -xzf xrcopilotlab-intrusion-mcp-*-linux-x64.tar.gz && cd xrcopilotlab-intrus
 
 sudo VPN_LAN=none VPN_ENDPOINT=IP_VPS \
      DASHBOARD_ALLOW="10.88.0.0/24 192.168.178.0/24 192.168.10.0/24" \
-     ./install.sh --with fail2ban,crowdsec,suricata,falco,wireguard
+     ./install.sh --with fail2ban,crowdsec,suricata,falco,wireguard,audit,remediation
 ```
 
 - `VPN_LAN=none`: il VPS non ha una rete sua, fa solo da punto d'incontro (la rete del provider resta fuori dalla VPN);
 - `VPN_ENDPOINT`: l'IP pubblico del VPS, a cui si collegano i FRITZ!Box e il telefono;
 - `DASHBOARD_ALLOW`: la pagina di monitoraggio si apre solo dalla VPN e dalle due sedi;
-- se al passo 2 mancava `/sys/kernel/btf/vmlinux`, togliete `falco` dall'elenco.
+- se al passo 2 mancava `/sys/kernel/btf/vmlinux`, togliete `falco` dall'elenco;
+- `audit` guarda il server stesso (account, chiavi SSH, cosa parte da solo); `remediation` installa `xrc-remediate`,
+  con cui **voi** approvate le correzioni proposte da un agente (passo 12). Da sole non cambiano niente.
 
 L'installazione vi chiede una **chiave di almeno 24 caratteri**, quella che userà XRCopilotLab (passo 10). Se non vi
 serve subito, mettetene comunque una lunga e conservatela. Alla fine stampa:
@@ -307,7 +309,8 @@ la VPN, la protezione e la pagina di monitoraggio.
 | Cosa | Come | Quando |
 |---|---|---|
 | Aggiornamenti di sicurezza di Ubuntu | Automatici (Ubuntu li installa da solo); ogni tanto `sudo apt full-upgrade` e un riavvio | Ogni mese |
-| Aggiornare il pacchetto | Scaricate la nuova versione e rilanciate `sudo ./install.sh --with ...` come al passo 4: tiene chiave, password, utenti VPN | A ogni nuova versione |
+| Aggiornare il pacchetto | Scaricate la nuova versione e rilanciate `sudo ./install.sh --with ...` come al passo 4: tiene chiave, password, utenti VPN, chiave propose, correzioni già decise | A ogni nuova versione |
+| Correzioni proposte | `sudo xrc-remediate status` (passo 12), oppure la scheda protetta della pagina di monitoraggio | Quando arriva una proposta |
 | Chi è collegato | `xrc-vpn list`, oppure la pagina di monitoraggio | Quando volete |
 | Un telefono perso, una persona che se ne va | `xrc-vpn revoke <nome>`: l'effetto è immediato | Subito |
 | Salvare la configurazione | `sudo tar -czf vpn-backup.tgz /etc/xrcopilotlab-vpn /etc/wireguard`, conservato in un posto sicuro (contiene la chiave del VPS) | Dopo ogni modifica agli utenti |
@@ -315,6 +318,38 @@ la VPN, la protezione e la pagina di monitoraggio.
 Con quella copia, un VPS nuovo riprende le stesse chiavi: i FRITZ!Box e i telefoni non vanno riconfigurati, basta
 cambiare l'IP con `xrc-vpn endpoint` e poi `reissue`. Per non cambiare mai l'IP, usate un nome a dominio come endpoint
 fin dall'inizio.
+
+## 12. Correzioni proposte da un agente (facoltativo)
+
+Un agente, per esempio Claude Desktop sul vostro computer, può leggere lo stato del server e **proporre** correzioni
+(togliere l'accesso SSH con password, attivare il blocco del firewall web, ...). Non può applicarle: decidete voi, dal
+VPS, con `xrc-remediate`. Serve `remediation` nell'elenco del passo 4.
+
+1. **Una seconda chiave**, che può leggere e proporre ma mai decidere (almeno 24 caratteri, per esempio
+   `openssl rand -hex 24`). Dalla cartella del pacchetto sul VPS:
+
+   ```bash
+   sudo ./install.sh --with fail2ban,crowdsec,suricata,falco,wireguard,audit,remediation --propose-key
+   ```
+
+   La chiede sul terminale e ne salva solo l'impronta. Rilanciato con `--propose-key` la sostituisce.
+2. **Claude Desktop**: la configurazione con `mcp-remote` e questa chiave è nel README, in inglese:
+   [Connect Claude Desktop](../README.md#connect-claude-desktop). L'indirizzo è quello del passo 10.
+3. **Decidere**, collegati al VPS:
+
+   ```bash
+   sudo xrc-remediate status            # le proposte: prima cosa farà la correzione, poi il motivo di chi propone
+   sudo xrc-remediate show <id>         # i dettagli e i comandi per farla a mano
+   sudo xrc-remediate approve <id>      # chiede conferma, applica, controlla
+   sudo xrc-remediate reject <id>
+   ```
+
+   Il motivo scritto da chi propone è testo arrivato da fuori: decidete leggendo cosa farà la correzione, non il motivo.
+
+Le correzioni che possono chiudervi fuori (SSH, sito) restano **in prova 10 minuti**: il comando dice come confermarle
+(per SSH da una **nuova** sessione, per il sito aprendolo dal browser) con `sudo xrc-remediate confirm <id>`. Se non
+confermate, o se il VPS si riavvia nel frattempo, il server torna da solo com'era. Per tornare indietro dopo:
+`sudo xrc-remediate undo <id>`.
 
 ## Quando qualcosa non va
 

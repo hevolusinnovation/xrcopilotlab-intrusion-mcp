@@ -8,7 +8,12 @@
 # the key, the customer's appsettings.Production.json and the geolocation file, replaces the program and restarts the
 # service. A second run with nothing changed changes nothing but the restart.
 #   --no-start   install and enable the service without starting it (an image build, where systemd is not running yet)
-#   --new-key    replace the stored key (asked again, or INTRUSION_MCP_API_KEY): the old key stops working
+#   --new-key    replace the stored key (asked again, or INTRUSION_MCP_API_KEY): the old key stops working; a
+#                propose key stays
+#   --propose-key
+#                store (or replace) a second key, with the propose role: it may read and propose fixes, never decide
+#                them (for Claude Desktop through mcp-remote). Asked on the terminal, or read from
+#                INTRUSION_MCP_PROPOSE_KEY (which alone is enough, without the option); only its SHA-256 is stored
 #   --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,audit,remediation
 #                also install and configure these security packages (guardians.sh), idempotently, in detection mode;
 #                wireguard is the customer's VPN (VPN_ENDPOINT, VPN_SUBNET, VPN_PORT, VPN_LAN, VPN_DNS: see guardians.sh),
@@ -28,12 +33,14 @@ set -euo pipefail
 
 START=1
 NEW_KEY=0
+PROPOSE_KEY=0
 DASHBOARD=1
 WITH=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-start) START=0 ;;
     --new-key)  NEW_KEY=1 ;;
+    --propose-key) PROPOSE_KEY=1 ;;
     --no-dashboard) DASHBOARD=0 ;;
     --with)     [[ $# -ge 2 ]] || { echo "--with needs a list, e.g. --with fail2ban,suricata" >&2; exit 2; }; IFS=, read -ra WITH <<< "$2"; shift ;;
     --with=*)   IFS=, read -ra WITH <<< "${1#--with=}" ;;
@@ -101,17 +108,35 @@ elif ! cmp -s "$HERE/appsettings.Production.json" "$APP_DIR/appsettings.Producti
 fi
 
 install -d -m 0750 -g "$USER_NAME" "$ETC_DIR"
+# Replaces the lines of $ETC_DIR/env that start with the prefix, keeping every other line (the other key).
+set_key_lines() {
+  local prefix="$1"; shift
+  touch "$ETC_DIR/env"
+  ( umask 027 && { grep -v "^$prefix" "$ETC_DIR/env" || true; printf '%s\n' "$@"; } > "$ETC_DIR/env.tmp" )
+  chgrp "$USER_NAME" "$ETC_DIR/env.tmp"
+  mv -f "$ETC_DIR/env.tmp" "$ETC_DIR/env"
+}
 if [[ -f "$ETC_DIR/env" && $NEW_KEY -eq 0 ]]; then
   echo "key: kept the one already stored (--new-key to replace it)"
 elif [[ $START -eq 1 || $NEW_KEY -eq 1 || -n "${INTRUSION_MCP_API_KEY:-}" ]]; then
   if [[ -n "${INTRUSION_MCP_API_KEY:-}" ]]; then KEY="$INTRUSION_MCP_API_KEY"; else read -rsp "API key XRCopilotLab will send (X-API-Key): " KEY; echo; fi
   [[ ${#KEY} -ge 24 ]] || { echo "the key must be at least 24 characters" >&2; exit 1; }
   HASH=$(printf '%s' "$KEY" | sha256sum | cut -d' ' -f1)
-  ( umask 027 && printf 'ApiKeys__Hash=%s\n' "$HASH" > "$ETC_DIR/env.tmp" )
-  chgrp "$USER_NAME" "$ETC_DIR/env.tmp"
-  mv -f "$ETC_DIR/env.tmp" "$ETC_DIR/env"
+  set_key_lines 'ApiKeys__Hash=' "ApiKeys__Hash=$HASH"
   unset KEY
   echo "key: stored (its SHA-256 only)"
+fi
+
+# The propose key (ApiKeys:Keys:1, role propose): only on request, and only next to the main key.
+if [[ $PROPOSE_KEY -eq 1 || -n "${INTRUSION_MCP_PROPOSE_KEY:-}" ]]; then
+  grep -q '^ApiKeys__Hash=' "$ETC_DIR/env" 2>/dev/null \
+    || { echo "the propose key needs the main key first: run install.sh once without --no-start, or give INTRUSION_MCP_API_KEY" >&2; exit 1; }
+  if [[ -n "${INTRUSION_MCP_PROPOSE_KEY:-}" ]]; then PKEY="$INTRUSION_MCP_PROPOSE_KEY"; else read -rsp "Propose key (may propose fixes, never decide): " PKEY; echo; fi
+  [[ ${#PKEY} -ge 24 ]] || { echo "the propose key must be at least 24 characters" >&2; exit 1; }
+  set_key_lines 'ApiKeys__Keys__1__' 'ApiKeys__Keys__1__Id=propose' \
+    "ApiKeys__Keys__1__Hash=$(printf '%s' "$PKEY" | sha256sum | cut -d' ' -f1)" 'ApiKeys__Keys__1__Roles__0=propose'
+  unset PKEY
+  echo "propose key: stored (its SHA-256 only)"
 fi
 
 # The public address for XRCopilotLab (Connection:PublicUrl), checked before the file is written. The server's place
