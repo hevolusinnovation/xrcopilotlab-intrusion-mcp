@@ -307,10 +307,88 @@ xrc-vpn add mario-telefono
 
 Il telefono raggiunge entrambe le sedi. Quando è a casa o in ufficio, sul Wi-Fi, la VPN si può tenere spenta.
 
+## Il filtro dei siti malevoli (facoltativo)
+
+Se le persone navigano su internet passando dal server (`xrc-vpn egress on`, vedi sopra), potete aggiungere un filtro
+che riconosce i siti e gli indirizzi **usati dai criminali**: phishing, malware, centri di comando dei virus. Un clic
+sbagliato su un messaggio finto, o un PC che chiama il proprio virus, finiscono nel registro e, se lo decidete, vengono
+fermati.
+
+**Cosa fa e cosa non fa**
+
+- Lavora solo sul traffico che esce dalla VPN. Chi naviga con la propria connessione (telefono senza VPN, Wi-Fi di
+  casa) non passa da qui.
+- Usa elenchi pubblici che si aggiornano da soli ogni giorno. Non è un antivirus e non legge il contenuto dei siti:
+  un sito pericoloso non ancora nell'elenco passa.
+- Nel registro finiscono **solo** i siti e gli indirizzi dell'elenco malevolo che qualcuno ha raggiunto. Non la
+  cronologia di navigazione. Il registro dura 30 giorni e si vede solo nella scheda protetta della pagina di
+  monitoraggio.
+
+**Installazione**, sul server (serve `wireguard` con `VPN_EGRESS=on`, altrimenti l'installazione si ferma e lo dice):
+
+```bash
+sudo ./install.sh --with fail2ban,crowdsec,suricata,falco,wireguard,audit,remediation,egressfilter
+```
+
+(elencate gli stessi pacchetti che avete già, più `egressfilter`). Il filtro parte **solo a osservare**: non blocca
+niente, registra cosa bloccherebbe. Controllate com'è messo:
+
+```bash
+sudo xrc-egress status
+```
+
+Mostra le modalità (osservo o blocco), quanti siti e reti ci sono negli elenchi, l'ultimo aggiornamento e l'esito
+dell'ultima prova.
+
+**Far passare il DNS dal filtro.** Il filtro funziona se i dispositivi chiedono gli indirizzi dei siti al server, che
+ha l'indirizzo `10.88.0.1`:
+
+- **FRITZ!Box** di ogni sede: *Rete locale › Rete › Impostazioni di rete › Impostazioni IPv4* e **Server DNS locale**
+  `10.88.0.1`;
+- **telefoni e portatili**: nell'app WireGuard il campo *DNS* deve essere `10.88.0.1`. Le configurazioni create con
+  `xrc-vpn add` dopo l'installazione lo hanno già (nuovo QR code); per un dispositivo già configurato usate
+  `xrc-vpn reissue <nome>`;
+- **non** scrivete `10.88.0.1` nel *DNS privato* di Android: quello vuole un nome, non un indirizzo, e il telefono
+  resterebbe senza internet.
+
+**Attivare il blocco.** Per qualche giorno lasciate solo osservare e guardate cosa compare. Poi, collegati al server,
+due azioni da approvare (serve `remediation`; sono quelle del passo 12 di [vps-aruba.md](vps-aruba.md)):
+
+```bash
+sudo xrc-remediate status                          # le proposte e cosa farà ciascuna
+sudo xrc-remediate approve egress-dns-blocking     # i siti malevoli
+sudo xrc-remediate approve egress-ip-blocking      # gli indirizzi malevoli
+```
+
+Il comando dice come provarlo. Per i siti: da un dispositivo sulla VPN aprite un sito qualunque e
+`http://xrc-egress-test.invalid`, che deve mostrare la pagina di blocco. Per gli indirizzi: `curl -m 5 http://192.0.2.1`
+deve fallire subito. Poi `sudo xrc-remediate confirm <azione>`. **Se non confermate entro 10 minuti** (o se il server
+si riavvia), il blocco si toglie da solo e si torna a osservare: è la rete di sicurezza se qualcosa vi lascia senza
+internet. Per tornare indietro dopo: `sudo xrc-remediate undo <azione>`.
+
+**Un sito buono bloccato per errore** (succede di rado): sbloccatelo subito, senza aspettare l'aggiornamento:
+
+```bash
+sudo xrc-egress test nome-del-sito.it         # è nell'elenco? cosa succede?
+sudo xrc-egress allow nome-del-sito.it        # mai più bloccato (anche i suoi sottositi)
+sudo xrc-egress allow 203.0.113.0/24          # lo stesso per una rete
+sudo xrc-egress unallow nome-del-sito.it      # toglie l'eccezione
+```
+
+**Cosa vede chi viene bloccato.** Una pagina di avviso, con il nome dell'azienda, scritta in italiano. Aprendo un sito
+`https://` bloccato il browser mostra prima un **avviso sul certificato**: è normale, la pagina ha un certificato suo
+perché il sito vero non è stato raggiunto. Non va aggirato: significa che il blocco funziona. Se un dipendente vi
+scrive per questo, controllate con `xrc-egress test` e, se il sito è buono, `allow`.
+
+**Avvisate i dipendenti.** Il filtro registra chi ha raggiunto un sito malevolo, quindi tratta dati personali dei
+lavoratori. Prima di attivarlo, informateli per iscritto di cosa viene registrato, per quanto tempo (30 giorni) e a
+che scopo (sicurezza): lo richiedono l'art. 4 dello Statuto dei lavoratori e il GDPR. Per le regole del vostro caso
+sentite il consulente del lavoro.
+
 ## Cosa fa e cosa non fa
 
 - Apre **solo** le reti interne indicate e quelle delle sedi collegate. Non fa uscire su internet attraverso l'ufficio
-  o il VPS: ognuno naviga con la propria connessione.
+  o il VPS: ognuno naviga con la propria connessione, salvo `xrc-vpn egress on`.
 - Non tocca il firewall UFW del server. Se è acceso, l'installazione vi dice la regola da aggiungere
   (`sudo ufw allow 51820/udp`).
 - Non registra tentativi falliti: chi non ha la chiave giusta non riceve risposta, e non c'è niente da registrare.
@@ -342,3 +420,9 @@ Il telefono raggiunge entrambe le sedi. Quando è a casa o in ufficio, sul Wi-Fi
 | `xrc-vpn endpoint <IP o nome>` | Indirizzo pubblico a cui si collegano gli utenti |
 | `xrc-vpn lan <reti> \| auto \| none` | Reti interne che la VPN apre; `none` su un server centrale (VPS) |
 | `xrc-vpn egress on \| off` | `on`: le sedi e gli utenti possono anche uscire su internet dal server (sul FRITZ!Box: *inviare tutto il traffico tramite la VPN*), e i guardiani del server vedono quel traffico; `off` (predefinito): solo le reti della VPN |
+| `sudo xrc-egress status` | Filtro dei siti malevoli: modalità, elenchi caricati, ultimo aggiornamento |
+| `sudo xrc-egress update` | Scarica subito gli elenchi (lo fa già da solo ogni giorno) |
+| `sudo xrc-egress test <sito>` | Il sito è nell'elenco? cosa gli succede? |
+| `sudo xrc-egress allow <sito o rete>` | Non bloccare mai questo sito (e i suoi sottositi) o questa rete |
+| `sudo xrc-egress unallow <sito o rete>` | Toglie l'eccezione |
+| `sudo xrc-remediate approve egress-dns-blocking` / `egress-ip-blocking` | Attiva il blocco dei siti / degli indirizzi malevoli (10 minuti di prova, poi `confirm`) |
