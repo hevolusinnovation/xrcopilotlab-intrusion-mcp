@@ -122,6 +122,10 @@ public static class RestApi
             {
                 return Results.Problem(detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
             }
+            catch (ProposalStoreUnavailableException ex)
+            {
+                return Results.Problem(detail: ex.Message, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
         }).RequireAuthorization(KeyPolicies.Propose).AddEndpointFilter(RejectOversized);
     }
 

@@ -573,7 +573,7 @@ recommendation (text and an optional command) that a person follows by hand.
 | `ssh-disable-root-login` | `ssh-root-login` | lockout | A drop-in of its own, `/etc/ssh/sshd_config.d/05-xrc-ssh-disable-root-login.conf` (`PermitRootLogin no`), `sshd -t`, reload; checked with `sshd -T` / removes the drop-in and reloads. The main `sshd_config` is never edited |
 | `ssh-disable-password-auth` | `ssh-password-auth` | lockout | The same with `PasswordAuthentication no`. **Before** it starts, it wants proof that a member of the `sudo` group (or root, if root may log in with a key) has a usable key in `authorized_keys`, and refuses when it cannot tell (`Match` blocks, `AllowUsers`, keys from a command, PAM still asking for passwords) |
 | `nginx-modern-tls` | `tls-old-protocols` | lockout | `ssl_protocols TLSv1.2 TLSv1.3;` at `http` level in `/etc/nginx/nginx.conf`, `nginx -t`, reload; checked with `nginx -T` (a site that sets old protocols itself fails the check: the change goes back and that file is left to a person) / puts the copy back |
-| `waf-enable-blocking` | `waf-detection-only` | lockout | `SecRuleEngine On` instead of `DetectionOnly` in `/etc/modsecurity/xrcopilotlab/main.conf`, `nginx -t`, reload. **Before** it starts, `nginx -T` must show that nginx loads that file and that every block proxying to the toolkit's API (`127.0.0.1:8470`) has `modsecurity off;` (the monitoring page's site has it); otherwise it refuses and says how to add it / `DetectionOnly` again |
+| `waf-enable-blocking` | `waf-detection-only` | lockout | `SecRuleEngine On` instead of `DetectionOnly` in `/etc/modsecurity/xrcopilotlab/main.conf`, `nginx -t`, reload. **Before** it starts, `nginx -T` must show that nginx loads that file and that every block proxying to the toolkit's API (`127.0.0.1:8470`, `localhost:8470`, `[::1]:8470`, or an `upstream` pointing at one of them) has `modsecurity off;` (the monitoring page's site has it); otherwise it refuses and says how to add it / `DetectionOnly` again |
 
 Left out on purpose: anything on UFW or iptables, Docker, user accounts and their SSH keys, and anything that installs
 a package (the executor has no network). `xrc-remediate catalog`, `intrusion_fix_catalog` and
@@ -642,7 +642,7 @@ files back, reloads the service and records `rolled-back`. The timer is transien
 unit `xrcopilotlab-remediation-boot.service` (installed with the executor, same sandbox) runs
 `xrc-remediate rollback-overdue`, which puts back every lockout fix past its 10 minutes or interrupted half-way, and
 arms the timer again for one still inside them. A timer that fires early (the clock stepped back) is armed again for
-the time left; a rollback waits up to 10 minutes for a decision in progress to finish. After every decision the host
+the time left, never more than 10 minutes, whatever the clock says; a rollback waits up to 10 minutes for a decision in progress to finish. After every decision the host
 audit (when installed) runs again, so posture and page catch up soon after.
 
 **What the executor never does:** run text it received; touch anything outside its catalogue; reach the network (it
@@ -1507,7 +1507,7 @@ REST, same parameters as query strings: `GET /api/status`, `/api/banned?jail=`, 
 `/api/guardians`, `/api/vpn`, `/api/audit`, `/api/posture?hours=`, `/api/advice?hours=`, `/api/fixes?hours=`,
 `/api/fixes/catalog`, `/api/fixes/{id}`; and `POST /api/fixes` (role `propose`, the same fields as
 `intrusion_propose_fix` in a JSON body, `severity` required: 201 created, 200 the same action already open, 400 invalid, 403 without the
-role, 413 over 16 KB).
+role, 413 over 16 KB, 503 when the proposals file cannot be saved, so the proposal is refused rather than lost).
 
 ### Attack types
 
@@ -1960,7 +1960,7 @@ Fifteen tools, the same on MCP (`/mcp`) and REST (`/api`), all read-only but `in
 | A fix went back by itself (`rolled-back`) | Nobody ran `xrc-remediate confirm <id>` within 10 minutes (or the server rebooted after them): if you can still log in from a new SSH session (or, for nginx and WAF fixes, the site and the page still answer), have it proposed again and confirm in time |
 | `xrc-remediate approve` says the proposal changed after you read it | The proposal's action is not the one `show` printed: read it again with `xrc-remediate show <id>` |
 | Proposing a fix answers *too many open proposals* | 500 proposals are open: decide some on the server (`xrc-remediate reject <id>`) before new ones are accepted |
-| `waf-enable-blocking` refuses: *senza «modsecurity off;»* | A site sends requests to the toolkit's API (`127.0.0.1:8470`) through the WAF: add `modsecurity off;` to that `server` block (as the monitoring page's site does), `sudo nginx -t && sudo systemctl reload nginx`, and approve again |
+| `waf-enable-blocking` refuses: *senza «modsecurity off;»* | A site sends requests to the toolkit's API (`127.0.0.1:8470`, `localhost:8470`, `[::1]:8470` or an `upstream` to them) through the WAF: add `modsecurity off;` to that `server` block (as the monitoring page's site does), `sudo nginx -t && sudo systemctl reload nginx`, and approve again |
 | Claude Desktop does not show the toolkit's tools | Node.js installed (`npx`); the address ends in `/mcp`; no spaces in `X-API-Key:${…}`; try the same `npx mcp-remote <url> --header …` in a terminal |
 | The lab: **make up** fails building `server` | A guardian's repository is down: run `make up` again later |
 | The lab: the page shows nothing after an attack | Wait a few seconds (the page refreshes every 5 s), and check the period (*ultime 24 ore*) |

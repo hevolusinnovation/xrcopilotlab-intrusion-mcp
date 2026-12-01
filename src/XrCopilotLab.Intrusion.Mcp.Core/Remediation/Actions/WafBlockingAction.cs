@@ -13,7 +13,7 @@ public sealed class WafBlockingAction : IRemediationAction
 {
     public const string MainConf = "/etc/modsecurity/xrcopilotlab/main.conf";
     public const string RulesDirective = "modsecurity_rules_file " + MainConf;
-    private const string Api = "127.0.0.1:8470";
+    private const string Api = "127.0.0.1:8470 (o localhost, [::1], o un upstream verso di loro)";
 
     public string Id => "waf-enable-blocking";
 
@@ -40,7 +40,8 @@ public sealed class WafBlockingAction : IRemediationAction
         var root = new NginxBlock(null);
         var current = root;
         var rulesLoaded = false;
-        var proxies = new List<NginxBlock>();
+        var proxies = new List<(NginxBlock Block, string Host)>();
+        var apiUpstreams = new HashSet<string>(StringComparer.Ordinal);
         var words = new List<string>();
         foreach (var raw in dump.Split('\n'))
         {
@@ -54,11 +55,12 @@ public sealed class WafBlockingAction : IRemediationAction
                     case ";":
                         if (words is ["modsecurity", var value]) current.ModSecurity = value.ToLowerInvariant();
                         else if (words is ["modsecurity_rules_file", MainConf]) rulesLoaded = true;
-                        else if (words is ["proxy_pass", var target] && target.Contains(Api, StringComparison.Ordinal)) proxies.Add(current);
+                        else if (words is ["proxy_pass", var target]) proxies.Add((current, ProxyHost(target)));
+                        else if (words is ["server", var address, ..] && current.Upstream is { } upstream && IsApi(address)) apiUpstreams.Add(upstream);
                         words.Clear();
                         break;
                     case "{":
-                        current = new NginxBlock(current);
+                        current = new NginxBlock(current) { Upstream = words is ["upstream", var name] ? name : null };
                         words.Clear();
                         break;
                     case "}":
@@ -76,12 +78,27 @@ public sealed class WafBlockingAction : IRemediationAction
             return $"nginx non carica «{RulesDirective}» (nginx -T): il blocco non avrebbe effetto, va controllata a mano l'installazione di ModSecurity (install.sh --with modsecurity)";
         const string How = "aggiungi «modsecurity off;» nel blocco server che pubblica l'API (come fa dashboard.sh per la pagina di monitoraggio), " +
                            "poi `sudo nginx -t && sudo systemctl reload nginx`, e riprova";
-        if (proxies.Count == 0)
+        var toApi = proxies.Where(p => IsApi(p.Host) || apiUpstreams.Contains(p.Host)).Select(p => p.Block).ToList();
+        if (toApi.Count == 0)
             return $"nessun blocco di nginx inoltra a {Api} (l'API del toolkit): non si può verificare che il WAF la escluda. Se l'API passa da nginx, {How}";
-        if (proxies.Any(b => b.Effective() != "off"))
+        if (toApi.Any(b => b.Effective() != "off"))
             return $"un blocco di nginx inoltra a {Api} (l'API del toolkit) senza «modsecurity off;»: con il blocco attivo il WAF fermerebbe anche XRCopilotLab e la pagina. Per rimediare {How}";
         return null;
     }
+
+    // The host[:port] of a proxy_pass target: scheme and path dropped (http://localhost:8470/api/ -> localhost:8470).
+    private static string ProxyHost(string target)
+    {
+        var rest = target;
+        var scheme = rest.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0) rest = rest[(scheme + 3)..];
+        var slash = rest.IndexOf('/');
+        return slash >= 0 ? rest[..slash] : rest;
+    }
+
+    // The toolkit's API: port 8470 on this host, however it is written.
+    private static bool IsApi(string hostAndPort) =>
+        hostAndPort is "127.0.0.1:8470" or "localhost:8470" or "[::1]:8470";
 
     // The words, quoted strings and ; { } of one line, comments dropped.
     private static IEnumerable<string> Tokens(string line)
@@ -115,6 +132,8 @@ public sealed class WafBlockingAction : IRemediationAction
     {
         public NginxBlock? Parent { get; } = parent;
         public string? ModSecurity { get; set; }
+        /// <summary>The name, when this block is <c>upstream &lt;name&gt; { … }</c>.</summary>
+        public string? Upstream { get; init; }
 
         /// <summary>The nearest <c>modsecurity</c> value, this block first; null when nothing sets it.</summary>
         public string? Effective()

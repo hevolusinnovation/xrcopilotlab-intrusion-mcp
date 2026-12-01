@@ -65,4 +65,26 @@ public sealed class ProposalStoreTests : IDisposable
         Assert.Equal("{ not json", File.ReadAllText(bad));
         Assert.Single(Open().List(new DateTimeOffset(2026, 11, 30, 11, 0, 0, TimeSpan.Zero), null));
     }
+
+    [Fact]
+    public void Store_that_cannot_save_refuses_new_proposals()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, "proposals.json");
+        File.WriteAllText(path, "[]");
+        File.SetUnixFileMode(path, UnixFileMode.None); // unreadable: the store keeps it and goes read-only
+        try
+        {
+            var store = Open();
+            var ex = Assert.Throws<ProposalStoreUnavailableException>(() =>
+                store.Propose(Req(), "mcp", "client-1", new DateTimeOffset(2026, 11, 30, 10, 0, 0, TimeSpan.Zero), _none));
+            Assert.Contains("sola lettura", ex.Message);
+            Assert.Empty(store.List(new DateTimeOffset(2026, 11, 30, 11, 0, 0, TimeSpan.Zero), null));
+        }
+        finally
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
 }

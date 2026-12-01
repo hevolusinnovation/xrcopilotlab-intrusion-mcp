@@ -41,8 +41,14 @@ public sealed class ProposalStore
     public (Proposal Item, bool Created) Propose(ProposalRequest request, string source, string proposedBy,
         DateTimeOffset now, ISet<string> closedIds)
     {
+        // A store that cannot save would lose the proposal and the executor would never see it: refuse it instead.
+        if (_readOnly)
+            throw new ProposalStoreUnavailableException(
+                "il registro delle proposte è in sola lettura (il file non si legge o è danneggiato e non si può spostare): " +
+                "nessuna proposta nuova finché qualcuno non lo controlla sul server");
         var result = _ledger.Propose(request, source, proposedBy, now, closedIds, NewId);
-        if (result.Created) Save();
+        if (result.Created && !Save())
+            throw new ProposalStoreUnavailableException("la proposta non si è potuta salvare sul server: riprova più tardi");
         return result;
     }
 
@@ -93,9 +99,11 @@ public sealed class ProposalStore
         }
     }
 
-    private void Save()
+    // True when saved, or when the store runs in memory on purpose (no state directory).
+    private bool Save()
     {
-        if (Path is null || _readOnly) return;
+        if (Path is null) return true;
+        if (_readOnly) return false;
         try
         {
             lock (_io)
@@ -109,10 +117,12 @@ public sealed class ProposalStore
                 }
                 File.Move(tmp, Path, overwrite: true);
             }
+            return true;
         }
         catch (Exception ex)
         {
             _log.LogWarning("Cannot save the proposals file {Path}: {Error}", Path, ex.Message);
+            return false;
         }
     }
 

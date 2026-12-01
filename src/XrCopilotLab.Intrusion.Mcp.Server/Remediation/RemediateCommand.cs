@@ -98,8 +98,17 @@ public static class RemediateCommand
             return 1;
         }
 
+        // approve applies only the action the person was shown: xrc-remediate always passes it. Without it the
+        // proposal could have changed between what was shown and what is applied.
+        var expected = options.GetValueOrDefault("--expect-action");
+        if (verb == "approve" && string.IsNullOrWhiteSpace(expected))
+        {
+            output.WriteLine("approve vuole --expect-action <azione>, l'azione mostrata da `show`: usa sudo xrc-remediate approve <id>.");
+            return 2;
+        }
+
         return Decide(verb, id, output, host, clock, actions ?? RemediationActions.All, proposalsPath, state, by,
-            options.GetValueOrDefault("--expect-action"), lockWait ?? LockWaitFor(verb));
+            expected, lockWait ?? LockWaitFor(verb));
     }
 
     private static int Decide(string verb, string? id, TextWriter output, IHostSystem host, TimeProvider clock,
@@ -377,7 +386,9 @@ public static class RemediateCommand
         string unit)
     {
         if (!ProposalLimits.IdPattern.IsMatch(id)) throw new ArgumentException("id non valido", nameof(id));
-        var seconds = Math.Max(1L, (long)Math.Ceiling((at - clock.GetUtcNow()).TotalSeconds));
+        // Never longer than the confirm window: a clock far behind (stepped back, or not yet synced at boot) must not
+        // leave a lockout fix on trial for hours.
+        var seconds = Math.Clamp((long)Math.Ceiling((at - clock.GetUtcNow()).TotalSeconds), 1L, (long)ConfirmWindow.TotalSeconds);
         // --collect: a rollback that failed must not leave a unit behind that blocks the name.
         var args = new List<string> { "--on-active=" + seconds.ToString(CultureInfo.InvariantCulture), "--unit=" + unit, "--collect" };
         foreach (var p in SandboxProperties) { args.Add("-p"); args.Add(p); }

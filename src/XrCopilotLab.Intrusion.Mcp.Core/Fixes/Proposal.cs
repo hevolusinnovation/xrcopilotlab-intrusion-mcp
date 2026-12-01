@@ -28,3 +28,7 @@ public static class ProposalLimits
 }
 
 public sealed class ProposalValidationException(string message) : Exception(message);
+
+/// <summary>The proposals cannot be saved (the file is unreadable, or kept read-only so it is not overwritten): a new
+/// proposal would be lost, and the executor would never see it. The HTTP layer turns it into a 503.</summary>
+public sealed class ProposalStoreUnavailableException(string message) : Exception(message);

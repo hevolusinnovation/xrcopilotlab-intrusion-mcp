@@ -47,7 +47,16 @@ public sealed class RemediateCommandTests : IDisposable
 
     private (int Code, string Output) Run(params string[] args) => RunOn(_host, args);
 
-    private (int Code, string Output) RunOn(FakeHostSystem host, string[] args, TimeSpan? lockWait = null)
+    // The script always passes the action it showed; tests of approve do the same unless they say otherwise.
+    private static string[] WithExpectedAction(string[] args) =>
+        args is ["approve", var id, ..] && !args.Contains("--expect-action")
+            ? [.. args, "--expect-action", id == LockoutId ? LockoutAction : LowAction]
+            : args;
+
+    private (int Code, string Output) RunOn(FakeHostSystem host, string[] args, TimeSpan? lockWait = null) =>
+        RunExactly(host, WithExpectedAction(args), lockWait);
+
+    private (int Code, string Output) RunExactly(FakeHostSystem host, string[] args, TimeSpan? lockWait = null)
     {
         var output = new StringWriter();
         var code = RemediateCommand.Run([.. args, "--proposals", ProposalsFile, "--state", State, "--by", "mario"], output, host,
@@ -238,7 +247,7 @@ public sealed class RemediateCommandTests : IDisposable
         var failing = new FailingRunHost(_host);
 
         var output = new StringWriter();
-        var code = RemediateCommand.Run(["approve", LockoutId, "--proposals", ProposalsFile, "--state", State], output, failing,
+        var code = RemediateCommand.Run(["approve", LockoutId, "--expect-action", LockoutAction, "--proposals", ProposalsFile, "--state", State], output, failing,
             _clock, new Dictionary<string, IRemediationAction> { [LockoutAction] = _lockout }, null);
 
         Assert.Equal(1, code);
@@ -442,14 +451,15 @@ public sealed class RemediateCommandTests : IDisposable
     public void Early_rollback_due_arms_the_timer_again()
     {
         Assert.Equal(0, Run("approve", LockoutId).Code);
-        _clock.Now = Now.AddMinutes(-30); // the clock stepped back: due in 40 minutes
+        _clock.Now = Now.AddMinutes(-30); // the clock stepped back: due in 40 minutes by this clock
         _host.Ran.Clear();
 
         var (code, output) = Run("rollback-due", LockoutId);
 
         Assert.Equal(0, code);
         var arm = Assert.Single(_host.Ran, r => r.StartsWith("systemd-run ", StringComparison.Ordinal));
-        Assert.Contains("--on-active=2400", arm);
+        // Never more than the confirm window: a clock far behind must not leave a fix on trial for hours.
+        Assert.Contains("--on-active=600", arm);
         Assert.Contains($"--unit=xrc-remediate-rollback-{LockoutId}-again-", arm);
         Assert.Contains($"remediate rollback-due {LockoutId}", arm);
         Assert.Equal("applied", _host.Files[FakeAction.Target]);
@@ -547,5 +557,17 @@ public sealed class RemediateCommandTests : IDisposable
         public void CreateDirectory(string path) => inner.CreateDirectory(path);
         public CommandResult Run(string program, params string[] args) =>
             program == "systemd-run" ? new CommandResult(1, "Failed to start transient timer unit") : inner.Run(program, args);
+    }
+
+    [Fact]
+    public void Approve_without_the_action_it_showed_is_refused()
+    {
+        var (code, output) = RunExactly(_host, ["approve", LowId]);
+
+        Assert.Equal(2, code);
+        Assert.Contains("--expect-action", output);
+        Assert.Empty(Decisions());
+        Assert.Empty(_low.Calls);
+        Assert.Equal("original", _host.Files[FakeAction.Target]);
     }
 }

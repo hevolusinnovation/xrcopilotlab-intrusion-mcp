@@ -562,6 +562,39 @@ public class ActionTests
 
     private void NginxDump(string dump) => _h.Commands["nginx -T"] = new CommandResult(0, dump);
 
+    [Theory]
+    [InlineData("http://localhost:8470")]
+    [InlineData("http://[::1]:8470/")]
+    [InlineData("https://127.0.0.1:8470/api/")]
+    [InlineData("http://toolkit")] // an upstream that points at the API
+    public void Waf_precheck_sees_every_way_to_reach_the_api(string target)
+    {
+        _h.Files[WafConf] = Waf;
+        var action = Action("waf-enable-blocking");
+        const string Upstream = "upstream toolkit {\n server localhost:8470 max_fails=3;\n}\n";
+
+        // A site proxies to the API without the WAF off, next to the page's site that has it off: refused.
+        NginxDump(RulesLoaded + Upstream + DashboardSite + $"\nserver {{\n listen 443;\n location /intrusion-mcp/ {{ proxy_pass {target}; }}\n}}\n");
+        var r = action.Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains("modsecurity off;", r.Detail);
+
+        // The same site with the WAF off: accepted.
+        NginxDump(RulesLoaded + Upstream + DashboardSite +
+                  $"\nserver {{\n listen 443;\n location /intrusion-mcp/ {{\n modsecurity off;\n proxy_pass {target};\n }}\n}}\n");
+        Assert.True(action.Precheck(_h).Ok);
+    }
+
+    [Fact]
+    public void Waf_precheck_ignores_other_ports_and_upstreams()
+    {
+        _h.Files[WafConf] = Waf;
+        NginxDump(RulesLoaded + "upstream app {\n server 127.0.0.1:3000;\n}\n" + DashboardSite +
+                  "\nserver {\n listen 443;\n location / { proxy_pass http://app; }\n location /x/ { proxy_pass http://localhost:84700; }\n}\n");
+
+        Assert.True(Action("waf-enable-blocking").Precheck(_h).Ok);
+    }
+
     [Fact]
     public void Waf_precheck_wants_the_rules_loaded_and_the_api_excluded()
     {

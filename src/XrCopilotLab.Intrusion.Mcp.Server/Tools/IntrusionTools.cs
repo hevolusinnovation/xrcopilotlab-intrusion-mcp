@@ -257,6 +257,7 @@ public sealed class IntrusionTools(QueryScope scope, IHttpContextAccessor http, 
         }
         catch (UnauthorizedAccessException ex) { throw new McpException(ex.Message); }
         catch (ProposalValidationException ex) { throw new McpException(ex.Message); }
+        catch (ProposalStoreUnavailableException ex) { throw new McpException(ex.Message); }
     }
 
     private FixQueries Fixes => fixes ?? throw NotOnTheHost();
