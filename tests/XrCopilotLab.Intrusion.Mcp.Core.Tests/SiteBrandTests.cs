@@ -36,9 +36,9 @@ public sealed class SiteBrandTests : IDisposable
         var logo = Path.Combine(_dir, "logo.png");
         File.WriteAllBytes(logo, [0x89, 0x50, 0x4E, 0x47]);
 
-        var brand = SiteBrand.Resolve(new SiteOptions { Title = "  AES Sentinel ", LogoFile = logo }, WebRoot());
+        var brand = SiteBrand.Resolve(new SiteOptions { Title = "  Example Guard ", LogoFile = logo }, WebRoot());
 
-        Assert.Equal("AES Sentinel", brand.Title);
+        Assert.Equal("Example Guard", brand.Title);
         Assert.Equal(logo, brand.LogoPath);
         Assert.Equal("image/png", brand.LogoContentType);
     }

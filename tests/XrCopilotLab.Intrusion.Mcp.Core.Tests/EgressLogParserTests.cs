@@ -12,8 +12,8 @@ public class EgressLogParserTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 16, 0, 0, TimeSpan.Zero);
 
-    private const string Dns = "Dec  1 15:40:02 aes-server-v1 unbound: [1234:0] info: rpz: applied [xrc-threats] evil.example. local-data 192.168.10.20@53122 evil.example. A IN";
-    private const string Kernel = "Dec  1 15:41:10 aes-server-v1 kernel: [12345.678901] XRC-EGRESS block IN=wgxrc OUT=enx3 MAC= SRC=192.168.10.21 DST=203.0.113.9 LEN=60 TOS=0x00 PREC=0x00 TTL=63 ID=1 DF PROTO=TCP SPT=50000 DPT=443 WINDOW=64240 RES=0x00 SYN URGP=0";
+    private const string Dns = "Dec  1 15:40:02 server-01 unbound: [1234:0] info: rpz: applied [xrc-threats] evil.example. local-data 192.168.77.20@53122 evil.example. A IN";
+    private const string Kernel = "Dec  1 15:41:10 server-01 kernel: [12345.678901] XRC-EGRESS block IN=wgxrc OUT=enx3 MAC= SRC=192.168.77.21 DST=203.0.113.9 LEN=60 TOS=0x00 PREC=0x00 TTL=63 ID=1 DF PROTO=TCP SPT=50000 DPT=443 WINDOW=64240 RES=0x00 SYN URGP=0";
 
     private static LogEvent? Parse(string line) =>
         EgressLogParser.TryParse(line, TimeZoneInfo.Utc, Now, out var e) ? e : null;
@@ -24,7 +24,7 @@ public class EgressLogParserTests
         var e = Parse(Dns)!;
         Assert.Equal(LogEventKind.EgressBlock, e.Kind);
         Assert.Equal(LogOrigin.Egress, e.Origin);
-        Assert.Equal("192.168.10.20", e.SourceIp);
+        Assert.Equal("192.168.77.20", e.SourceIp);
         Assert.Equal("evil.example", e.Path);
         Assert.Equal("dns", e.Rule);
         Assert.Equal("block", e.Detail);
@@ -41,21 +41,21 @@ public class EgressLogParserTests
 
     // What Unbound 1.19.2 really writes (seen in a container): the matched rule first, "rpz-" before the action, and the
     // name the device asked for after its address.
-    private const string RealDns = "Dec  1 15:40:02 aes-server-v1 unbound: [1234:0] info: rpz: applied [xrc-threats] *.evil-test.example. rpz-local-data 192.168.10.20@44119 www.evil-test.example. A IN";
+    private const string RealDns = "Dec  1 15:40:02 server-01 unbound: [1234:0] info: rpz: applied [xrc-threats] *.evil-test.example. rpz-local-data 192.168.77.20@44119 www.evil-test.example. A IN";
 
     [Fact]
     public void The_real_unbound_line_gives_the_name_asked_not_the_wildcard_rule()
     {
         var e = Parse(RealDns)!;
         Assert.Equal("www.evil-test.example", e.Path);
-        Assert.Equal("192.168.10.20", e.SourceIp);
+        Assert.Equal("192.168.77.20", e.SourceIp);
         Assert.Equal("block", e.Detail);
     }
 
     [Fact]
     public void The_real_unbound_observation_and_an_ipv6_device()
     {
-        var e = Parse(RealDns.Replace("rpz-local-data 192.168.10.20@44119", "rpz-disabled fd8b:f275:7a4d::2@5353", StringComparison.Ordinal))!;
+        var e = Parse(RealDns.Replace("rpz-local-data 192.168.77.20@44119", "rpz-disabled fd8b:f275:7a4d::2@5353", StringComparison.Ordinal))!;
         Assert.Equal("observe", e.Detail);
         Assert.Equal("fd8b:f275:7a4d::2", e.SourceIp);
         Assert.Equal("AAAA", Parse(RealDns.Replace(" A IN", " AAAA IN", StringComparison.Ordinal))!.Protocol);
@@ -72,7 +72,7 @@ public class EgressLogParserTests
     {
         var e = Parse(Kernel)!;
         Assert.Equal(LogEventKind.EgressBlock, e.Kind);
-        Assert.Equal("192.168.10.21", e.SourceIp);
+        Assert.Equal("192.168.77.21", e.SourceIp);
         Assert.Equal("203.0.113.9", e.Path);
         Assert.Equal("ip", e.Rule);
         Assert.Equal(443, e.TargetPort);
@@ -97,7 +97,7 @@ public class EgressLogParserTests
         Assert.Null(Parse(Kernel.Replace("XRC-EGRESS block", "[UFW BLOCK]", StringComparison.Ordinal)));
         Assert.Null(Parse(Dns.Replace("evil.example.", "evil example;x.", StringComparison.Ordinal)));
         Assert.Null(Parse(Dns.Replace("evil.example.", "ev..il.", StringComparison.Ordinal)));
-        Assert.Null(Parse(Dns.Replace("192.168.10.20", "not-an-ip", StringComparison.Ordinal)));
+        Assert.Null(Parse(Dns.Replace("192.168.77.20", "not-an-ip", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -128,6 +128,6 @@ public class EgressLogParserTests
 
         var blocks = q.EgressBlocks(Now, period, 20);
         Assert.Equal(2, blocks.Count);
-        Assert.Contains(blocks, b => b.Target == "evil.example" && b.Device == "192.168.10.20" && b.Mode == "block");
+        Assert.Contains(blocks, b => b.Target == "evil.example" && b.Device == "192.168.77.20" && b.Mode == "block");
     }
 }

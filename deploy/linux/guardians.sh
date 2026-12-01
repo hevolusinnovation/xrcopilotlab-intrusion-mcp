@@ -635,7 +635,7 @@ guardian_egressfilter() {
   command -v ss >/dev/null || apt_install iproute2
   install -m 0755 "$HERE/xrc-egress" /usr/local/sbin/xrc-egress
   # The approved fixes write the mode files from a sandbox: an xrc-remediate older than this filter cannot (read-only
-  # /etc/xrcopilotlab-egress, seen on sentinel). Update it with the same package, it changes nothing else.
+  # /etc/xrcopilotlab-egress, seen on a real 2-vCPU VPS). Update it with the same package, it changes nothing else.
   if [[ -x /usr/local/sbin/xrc-remediate ]] && ! grep -q -- '-/etc/xrcopilotlab-egress' /usr/local/sbin/xrc-remediate \
      && [[ " ${WITH[*]:-} " != *" remediation "* ]]; then
     echo "egressfilter: xrc-remediate is older than the filter and could not switch blocking on: updating it (--with remediation)"

@@ -4,8 +4,8 @@ Data: 2026-12-01 · Stato: approvato dal cliente ("si procedi") · Ramo: `feat/t
 
 ## Perché
 
-Su sentinel, dopo una giornata di manutenzione, la pagina mostra come **critici** l'IP dell'ufficio (37.101.113.218) e
-il Mac dell'amministratore nella VPN (192.168.10.20), "porta sul retro", il badge **COMPROMESSO** e le posture
+Sul VPS, dopo una giornata di manutenzione, la pagina mostra come **critici** l'IP dell'ufficio (203.0.113.10) e
+il Mac dell'amministratore nella VPN (192.168.77.20), "porta sul retro", il badge **COMPROMESSO** e le posture
 `incident-ssh-login`, `audit-persistence-new/changed` in rosso. Sono tutti falsi positivi:
 
 - centinaia di accessi SSH **con chiave** (le password sono disattivate) e Suricata "SSH Scan" per le connessioni ravvicinate;
@@ -35,7 +35,7 @@ Un cliente non esperto o non capisce più cosa è vero, o smette di guardare. Og
 
 ### 1. Indirizzi fidati
 - Configurazione `Site:TrustedSources` (lista di IP/CIDR v4/v6), da `site.env` (`Site__TrustedSources__0=…`), scritta da
-  `install.sh` con la variabile `TRUSTED_SOURCES="37.101.113.218 10.88.0.0/24 192.168.10.0/24"` (stesso stile di
+  `install.sh` con la variabile `TRUSTED_SOURCES="203.0.113.10 10.88.0.0/24 192.168.10.0/24"` (stesso stile di
   `SITE_TITLE`; validata; vuota = nessuna). Riga anche nel README e in `docs/vps-aruba.md`.
 - `ThreatAnalyzer`: gli eventi il cui `SourceIp` sta in una rete fidata non entrano nei report degli attaccanti, nei punti
   della mappa, nelle campagne, nei totali degli attacchi; i ban (fail2ban/CrowdSec) restano veri e visibili.

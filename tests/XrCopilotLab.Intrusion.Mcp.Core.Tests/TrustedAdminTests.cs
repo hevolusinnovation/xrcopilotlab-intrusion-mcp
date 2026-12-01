@@ -17,24 +17,24 @@ public class TrustedAdminTests
     private static readonly DateTimeOffset T0 = new(2026, 11, 30, 9, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset Now = T0.AddHours(6);
 
-    private const string Office = "37.101.113.218";
-    private const string AdminMac = "192.168.10.20";
+    private const string Office = "203.0.113.10";
+    private const string AdminMac = "192.168.77.20";
     private const string Attacker = "203.0.113.66";
 
-    private static readonly TrustedNetworks Trusted = TrustedNetworks.Parse(["37.101.113.218", "10.88.0.0/24", "192.168.10.0/24"]);
+    private static readonly TrustedNetworks Trusted = TrustedNetworks.Parse(["203.0.113.10", "10.88.0.0/24", "192.168.77.0/24"]);
 
     // ---- Trusted networks ----
 
     [Theory]
-    [InlineData("37.101.113.218", "37.101.113.218", true)]
-    [InlineData("37.101.113.218", "37.101.113.219", false)]
+    [InlineData("203.0.113.10", "203.0.113.10", true)]
+    [InlineData("203.0.113.10", "203.0.113.11", false)]
     [InlineData("10.88.0.0/24", "10.88.0.200", true)]
     [InlineData("10.88.0.0/24", "10.88.1.1", false)]
-    [InlineData("192.168.10.20/24", "192.168.10.5", true)]
+    [InlineData("192.168.77.20/24", "192.168.77.5", true)]
     [InlineData("2001:db8:1::/48", "2001:db8:1:ff::7", true)]
     [InlineData("2001:db8:1::/48", "2001:db8:2::7", false)]
     [InlineData("2001:db8::10", "2001:db8::10", true)]
-    [InlineData("37.101.113.218", "::ffff:37.101.113.218", true)]
+    [InlineData("203.0.113.10", "::ffff:203.0.113.10", true)]
     [InlineData("10.88.0.0/24", "2001:db8::1", false)]
     [InlineData("10.88.0.0/24", "", false)]
     [InlineData("10.88.0.0/24", "not-an-ip", false)]
@@ -42,7 +42,7 @@ public class TrustedAdminTests
         Assert.Equal(expected, TrustedNetworks.Parse([network]).Contains(ip));
 
     [Theory]
-    [InlineData("37.101.113")]
+    [InlineData("203.0.113")]
     [InlineData("10.0.0.0/33")]
     [InlineData("2001:db8::/129")]
     [InlineData("10.0.0.0/-1")]
@@ -65,7 +65,7 @@ public class TrustedAdminTests
         Assert.False(TrustedNetworks.None.Contains(Office));
     }
 
-    // ---- The administrators' day, as sentinel saw it ----
+    // ---- The administrators' day, as a real server saw it ----
 
     private static LogEvent Ev(int minute, LogEventKind kind, LogOrigin origin, string ip) => new(T0.AddMinutes(minute), kind, origin, ip);
 
@@ -93,14 +93,14 @@ public class TrustedAdminTests
     private static List<LogEvent> AdminDay()
     {
         var events = new List<LogEvent>();
-        for (var i = 0; i < 165; i++) events.Add(Login(i, i % 2 == 0 ? Office : AdminMac, "gzileni", "publickey"));
+        for (var i = 0; i < 165; i++) events.Add(Login(i, i % 2 == 0 ? Office : AdminMac, "admin", "publickey"));
         for (var p = 0; p < 12; p++) events.Add(Block(170 + p, Office, 8000 + p));
         events.Add(SshScan(171, Office));
         events.Add(SshScan(172, AdminMac));
         for (var i = 0; i < 6; i++) events.Add(Web401(180 + i, AdminMac));
-        events.Add(Fail(186, Office, "gzileni"));
+        events.Add(Fail(186, Office, "admin"));
         events.Add(new(T0.AddMinutes(187), LogEventKind.Ban, LogOrigin.Fail2ban, Office, Jail: "nginx-http-auth"));
-        events.Add(Falco(190, "XRC Account created or changed", "mitre_persistence", "gzileni", "useradd --system vpn"));
+        events.Add(Falco(190, "XRC Account created or changed", "mitre_persistence", "admin", "useradd --system vpn"));
         // And a real attacker the same day.
         for (var i = 0; i < 8; i++) events.Add(Fail(200 + i, Attacker, "root"));
         for (var p = 0; p < 11; p++) events.Add(Block(210 + p, Attacker, 100 + p));
@@ -108,7 +108,7 @@ public class TrustedAdminTests
     }
 
     private static IntrusionQueries Queries(IEnumerable<LogEvent> events, TrustedNetworks? trusted = null, IToolkitRecords? records = null) =>
-        new(new EventListSource(new HostInfo("sentinel", false), 7, [], events.OrderBy(e => e.Time).ToList()), new PlacedGeo(), new IntrusionPolicy(),
+        new(new EventListSource(new HostInfo("server-01", false), 7, [], events.OrderBy(e => e.Time).ToList()), new PlacedGeo(), new IntrusionPolicy(),
             trusted ?? Trusted, records);
 
     [Fact]
@@ -160,10 +160,10 @@ public class TrustedAdminTests
     {
         var events = new List<LogEvent>
         {
-            Login(0, Office, "gzileni", "publickey"),
-            Falco(5, "Read sensitive file untrusted", "mitre_credential_access", "gzileni", "cat /etc/sudoers.d/xrcopilotlab-vpn", "/etc/sudoers.d/xrcopilotlab-vpn"),
+            Login(0, Office, "admin", "publickey"),
+            Falco(5, "Read sensitive file untrusted", "mitre_credential_access", "admin", "cat /etc/sudoers.d/xrcopilotlab-vpn", "/etc/sudoers.d/xrcopilotlab-vpn"),
             // A process of the SSH session already carries the client's address (SSH_CLIENT).
-            Falco(6, "XRC Account created or changed", "mitre_persistence", "gzileni", "usermod -aG vpn-admin gzileni", ip: AdminMac, linkedBy: "ssh-session"),
+            Falco(6, "XRC Account created or changed", "mitre_persistence", "admin", "usermod -aG vpn-admin admin", ip: AdminMac, linkedBy: "ssh-session"),
         };
 
         var linked = HostAlertLinker.Link(events, Trusted).Where(e => e.Kind == LogEventKind.HostAlert).ToList();
@@ -182,8 +182,8 @@ public class TrustedAdminTests
     {
         var events = new List<LogEvent>
         {
-            Login(0, Attacker, "gzileni", "publickey"),
-            Falco(5, "Read sensitive file untrusted", "mitre_credential_access", "gzileni", "cat /etc/shadow", "/etc/shadow"),
+            Login(0, Attacker, "admin", "publickey"),
+            Falco(5, "Read sensitive file untrusted", "mitre_credential_access", "admin", "cat /etc/shadow", "/etc/shadow"),
         };
         var alert = HostAlertLinker.Link(events, Trusted).Single(e => e.Kind == LogEventKind.HostAlert);
         Assert.Equal((Attacker, "ssh-session"), (alert.SourceIp, alert.LinkedBy));

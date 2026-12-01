@@ -4,22 +4,22 @@ Data: 2026-12-01 · Stato: bozza da approvare · Ramo: `feat/egress-filter`
 
 ## Perché
 
-Con `xrc-vpn egress on` le sedi (oggi l'ufficio, FRITZ!Box `ufficio-fritz`) e i telefoni escono su internet da
-sentinel. Oggi sentinel **osserva soltanto**: Suricata e CrowdSec segnalano, nessuno blocca. Il cliente vuole che
-sentinel **fermi** le destinazioni malevole conosciute (phishing, malware, server di comando) per chi passa dalla VPN,
-e che chi apre un sito bloccato veda una pagina **"Bloccato da AES Sentinel"** con il motivo.
+Con `xrc-vpn egress on` le sedi (oggi l'ufficio, FRITZ!Box della sede) e i telefoni escono su internet dal
+VPS. Oggi il VPS **osserva soltanto**: Suricata e CrowdSec segnalano, nessuno blocca. Il cliente vuole che
+il VPS **fermi** le destinazioni malevole conosciute (phishing, malware, server di comando) per chi passa dalla VPN,
+e che chi apre un sito bloccato veda una pagina **"Bloccato da <titolo della pagina>"** con il motivo.
 
 Restano fuori, per scelta: decifrare HTTPS (rompe app e banche, legge dati personali), Suricata in blocco (livello 3,
 dopo), la protezione dei dispositivi (aggiornamenti, antivirus).
 
 ## Obiettivi
 
-1. **Filtro DNS** su sentinel: un resolver sull'indirizzo della VPN (`10.88.0.1`) che risponde ai dispositivi della VPN e
+1. **Filtro DNS** sul VPS: un resolver sull'indirizzo della VPN (`10.88.0.1`) che risponde ai dispositivi della VPN e
    delle sedi, chiede a Quad9 cifrato (DNS over TLS) e, per i domini in lista minacce, risponde con l'indirizzo della
    pagina di blocco.
 2. **Blocco IP**: il traffico dalla VPN verso indirizzi in liste pubbliche di reti malevole viene respinto nel firewall
-   di sentinel, anche quando il malware non chiede un nome al DNS.
-3. **Pagina "Bloccato da AES Sentinel"** con nome del sito, motivo (lista che lo contiene), cosa fare.
+   del VPS, anche quando il malware non chiede un nome al DNS.
+3. **Pagina "Bloccato da <titolo della pagina>"** con nome del sito, motivo (lista che lo contiene), cosa fare.
 4. Ogni blocco diventa un **evento** del toolkit (pagina protetta e MCP), mai sulla Mappa pubblica.
 5. **Prima si osserva, poi si blocca** su approvazione: stesso schema del WAF. L'installazione mette il filtro in
    sola osservazione; il blocco vero lo accende una persona con `sudo xrc-remediate approve`, con verifica e rollback.
@@ -77,7 +77,7 @@ Scelta: **A**, deciso con il cliente insieme a "pagina di blocco" e "1 + 2".
   `XRC-EGRESS `, con limite) e poi `RETURN` in osservazione o `REJECT` in blocco. Così la regola sopravvive ai riavvii
   di WireGuard.
 - **Pagina di blocco**: un server nginx su `10.88.0.1:80` e `:443` (`default_server` solo su quegli indirizzi, non
-  tocca il sito `sentinel`) che risponde con una pagina statica: titolo e logo della pagina di monitoraggio
+  tocca il sito del cliente) che risponde con una pagina statica: titolo e logo della pagina di monitoraggio
   (`SITE_TITLE`/`SITE_LOGO`), nome del sito richiesto (`$host`, escapato), motivo "il sito è in una lista di minacce
   conosciute", cosa fare ("se pensi sia un errore, chiedi all'amministratore di aggiungerlo alla allow list").
   Su HTTPS usa un certificato autofirmato: il browser mostra prima un avviso (accettato dal cliente), sui siti con
@@ -125,7 +125,7 @@ osservazione: la pagina protetta e i client MCP li vedono e possono proporre le 
 - Unit (xUnit): generatore della zona RPZ e del set IP (allow list, duplicati, formati sbagliati, liste troppo
   corte rifiutate), parser RPZ e kernel, azioni del catalogo con `IHostSystem` finto (precheck/apply/verify/rollback,
   come `WafBlockingAction`), controlli di postura.
-- Sul VPS reale (sentinel): installazione, osservazione per qualche ora (eventi visibili, nessun falso positivo sui
+- Sul VPS reale di prova: installazione, osservazione per qualche ora (eventi visibili, nessun falso positivo sui
   siti di lavoro), poi approvazione delle due azioni da SSH da parte del cliente, prova dalla rete dell'ufficio con
   il dominio di prova e con un dominio di test pubblico, rollback provato.
 

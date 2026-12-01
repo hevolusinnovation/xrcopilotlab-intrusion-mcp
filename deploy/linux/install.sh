@@ -34,7 +34,7 @@
 #   SITE_TITLE      the monitoring page's title (default: Hevolus Intrusion MCP), at most 60 characters
 #   SITE_LOGO       an image file (svg, png, webp, jpg) for the page's logo: copied to /etc/xrcopilotlab-intrusion-mcp/
 #   TRUSTED_SOURCES the addresses and networks the administrators work from, separated by spaces or commas: IPv4/IPv6
-#                   addresses or CIDR networks (TRUSTED_SOURCES="37.101.113.218 10.88.0.0/24 192.168.10.0/24"). Never
+#                   addresses or CIDR networks (TRUSTED_SOURCES="203.0.113.10 10.88.0.0/24 192.168.10.0/24"). Never
 #                   attackers, never on the map: their activity is shown apart as administration. TRUSTED_SOURCES=none
 #                   forgets them.
 #   Each is kept by later runs that do not give it.
@@ -123,7 +123,7 @@ if [[ -n "${TRUSTED_SOURCES:-}" && "${TRUSTED_SOURCES,,}" != none ]]; then
     if [[ "$src" == */* ]]; then prefix="${src#*/}"; fi
     if valid_ipv4 "$addr"; then max=32
     elif valid_ipv6 "$addr"; then max=128
-    else echo "TRUSTED_SOURCES: '$src' is not an IPv4 or IPv6 address or network (e.g. 37.101.113.218, 192.168.10.0/24, 2001:db8::/48)" >&2; exit 2
+    else echo "TRUSTED_SOURCES: '$src' is not an IPv4 or IPv6 address or network (e.g. 203.0.113.10, 192.168.10.0/24, 2001:db8::/48)" >&2; exit 2
     fi
     if [[ "$src" == */* ]] && ! [[ "$prefix" =~ ^[0-9]{1,3}$ ]] || { [[ -n "$prefix" ]] && (( 10#$prefix > max )); }; then
       echo "TRUSTED_SOURCES: '$src': the network prefix must be 0-$max" >&2; exit 2

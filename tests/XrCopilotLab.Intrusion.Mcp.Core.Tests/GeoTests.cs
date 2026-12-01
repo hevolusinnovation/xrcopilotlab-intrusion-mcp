@@ -25,8 +25,8 @@ public class GeoTests
         // A real server sees only routed addresses: the page must not say its data is invented.
         var geo = new DocumentationAwareGeo(new NoGeoLocator());
         Assert.Null(geo.Attribution);
-        geo.Locate("37.101.113.218");
-        geo.Locate("192.168.10.20");
+        geo.Locate("9.9.9.9");
+        geo.Locate("192.168.77.20");
         Assert.Null(geo.Attribution);
 
         Assert.True(IpRangeGeoTable.TryParseDbIpCityRow("8.8.8.0,8.8.8.255,NA,US,California,\"Mountain View\",37.4223,-122.085", out var row));

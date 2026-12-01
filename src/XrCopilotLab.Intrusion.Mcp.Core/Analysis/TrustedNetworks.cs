@@ -19,13 +19,13 @@ public sealed class TrustedNetworks
 
     private TrustedNetworks(IReadOnlyList<IPNetwork> networks) => _networks = networks;
 
-    /// <summary>The networks, as text (<c>37.101.113.218/32</c>, <c>192.168.10.0/24</c>).</summary>
+    /// <summary>The networks, as text (<c>203.0.113.10/32</c>, <c>192.168.10.0/24</c>).</summary>
     public IReadOnlyList<string> Networks => _networks.Select(n => n.ToString()).ToList();
 
     public bool IsEmpty => _networks.Count == 0;
 
     /// <summary>Each entry an IPv4 or IPv6 address or network (CIDR); blank entries are skipped. A network written with
-    /// host bits (<c>192.168.10.20/24</c>) is the network that holds it.</summary>
+    /// host bits (<c>192.168.77.20/24</c>) is the network that holds it.</summary>
     /// <exception cref="FormatException">An entry is neither: the message names it.</exception>
     public static TrustedNetworks Parse(IEnumerable<string?>? entries)
     {
@@ -34,7 +34,7 @@ public sealed class TrustedNetworks
         {
             if (string.IsNullOrWhiteSpace(entry)) continue;
             if (!TryParseEntry(entry, out var network))
-                throw new FormatException($"Site:TrustedSources: '{entry}' is not an IPv4 or IPv6 address or network (e.g. 37.101.113.218, 192.168.10.0/24, 2001:db8::/48)");
+                throw new FormatException($"Site:TrustedSources: '{entry}' is not an IPv4 or IPv6 address or network (e.g. 203.0.113.10, 192.168.10.0/24, 2001:db8::/48)");
             networks.Add(network);
         }
         return networks.Count == 0 ? None : new TrustedNetworks(networks);
@@ -71,7 +71,7 @@ public sealed class TrustedNetworks
     public bool Contains(string? ip) =>
         _networks.Count > 0 && IPAddress.TryParse(ip, out var address) && _networks.Any(n => n.Contains(Normalize(address)));
 
-    // IPAddress.TryParse takes "37.101.113" as 37.101.0.113 and "10" as 0.0.0.10: an address here is written in full.
+    // IPAddress.TryParse takes "203.0.113" as 37.101.0.113 and "10" as 0.0.0.10: an address here is written in full.
     private static bool IsLiteral(string text, IPAddress address) =>
         address.AddressFamily == AddressFamily.InterNetworkV6 ? text.Contains(':') : text.Count(c => c == '.') == 3;
 

@@ -1079,7 +1079,7 @@ sudo PUBLIC_URL=https://guardiano.cliente.it/intrusion-mcp ./install.sh
 | `PUBLIC_URL` | The address XRCopilotLab uses, on the customer's domain (`https://…`): the DNS name, nginx with TLS and the firewall must already be in place (see [Where it answers](#3-where-it-answers)) |
 | `SITE_TITLE` | The monitoring page's title for this installation (default *Hevolus Intrusion MCP*), at most 60 characters |
 | `SITE_LOGO` | An image (svg, png, webp, jpg) for the page's logo, copied to `/etc/xrcopilotlab-intrusion-mcp/`; without it, the Hevolus logo |
-| `TRUSTED_SOURCES` | The addresses and networks the administrators work from, IPv4/IPv6 or CIDR, separated by spaces or commas (`"37.101.113.218 10.88.0.0/24 192.168.10.0/24"`); `none` forgets them. Anything else stops the install with the entry's name |
+| `TRUSTED_SOURCES` | The addresses and networks the administrators work from, IPv4/IPv6 or CIDR, separated by spaces or commas (`"203.0.113.10 10.88.0.0/24 192.168.10.0/24"`); `none` forgets them. Anything else stops the install with the entry's name |
 
 It goes to `/etc/xrcopilotlab-intrusion-mcp/site.env`; a later run without it keeps the file. Remove the file to forget it.
 
@@ -1886,7 +1886,7 @@ Variables, given before the command (`sudo VAR=value ./install.sh …`). All opt
 |---|---|---|
 | `INTRUSION_MCP_API_KEY` | asked on the terminal | The key XRCopilotLab will send (24 characters or more). Useful for an unattended install; only its SHA-256 is stored |
 | `PUBLIC_URL` | — | The address XRCopilotLab uses, on the customer's own domain, `https://…` (e.g. `https://guardiano.cliente.it/intrusion-mcp`). Shown on the page and to the agent. Without it: a test tunnel, or none |
-| `TRUSTED_SOURCES` | — | The administrators' own addresses and networks (IPv4/IPv6, CIDR; `"37.101.113.218 10.88.0.0/24"`): never attackers or map points, shown apart as administration. `none` forgets them; kept by later runs that give none |
+| `TRUSTED_SOURCES` | — | The administrators' own addresses and networks (IPv4/IPv6, CIDR; `"203.0.113.10 10.88.0.0/24"`): never attackers or map points, shown apart as administration. `none` forgets them; kept by later runs that give none |
 | `DASHBOARD_PORT` | `8471` | Port of the monitoring page (HTTPS). Not 80 or 443, so the customer's sites are not touched |
 | `DASHBOARD_ALLOW` | loopback and private networks | Who may open the page: addresses or networks separated by spaces (`"192.168.1.0/24 10.8.0.0/24"`) |
 | `DASHBOARD_USER` | `admin` | The user of the page's protected tabs (Da sistemare, Stato server); the Mappa tab is public |
