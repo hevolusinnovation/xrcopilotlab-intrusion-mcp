@@ -36,17 +36,20 @@ managed_hash() {
 # managed_record <path>...: records (or replaces) each path with its hash, atomically; a path that no longer exists is
 # dropped. Root-owned, 0644: readable by the toolkit's service, writable by root only.
 managed_record() {
-  [[ $# -gt 0 ]] || return 0
+  local now tmp drop p h paths=()
+  # Absolute paths only, and never one with a tab or a newline: the manifest is one line per path, tab-separated.
+  for p in "$@"; do
+    if [[ "$p" == /* && "$p" != *$'\t'* && "$p" != *$'\n'* ]]; then paths+=("$p"); else echo "managed_record: path refused: ${p@Q}" >&2; fi
+  done
+  [[ ${#paths[@]} -gt 0 ]] || return 0
   toolkit_state_dir
-  local now tmp drop p h
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   tmp="$(mktemp "$TOOLKIT_STATE_DIR/.managed.XXXXXX")"
   drop="$(mktemp "$TOOLKIT_STATE_DIR/.drop.XXXXXX")"
-  printf '%s\n' "$@" > "$drop"
+  printf '%s\n' "${paths[@]}" > "$drop"
   {
     if [[ -f "$MANAGED_FILE" ]]; then awk -F'\t' 'NR == FNR { drop[$0] = 1; next } !($1 in drop)' "$drop" "$MANAGED_FILE"; fi
-    for p in "$@"; do
-      [[ "$p" == /* && "$p" != *$'\t'* ]] || continue
+    for p in "${paths[@]}"; do
       h="$(managed_hash "$p" || true)"
       if [[ -n "$h" ]]; then printf '%s\t%s\t%s\n' "$p" "$h" "$now"; fi
     done

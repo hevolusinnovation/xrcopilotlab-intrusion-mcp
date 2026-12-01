@@ -17,8 +17,9 @@ namespace XrCopilotLab.Intrusion.Mcp.Server;
 /// </summary>
 public static class RestApi
 {
-    /// <summary>Set by the package's nginx on the monitoring page's public routes (the Mappa tab): the answer then leaves out
-    /// what only the protected tabs show, the administrators' own addresses (<c>adminActivity</c>). It can only take away.</summary>
+    /// <summary>Set by the package's nginx on the monitoring page's public routes (the Mappa tab): the summary then blanks the
+    /// address, account and command of the host alerts in an administrator's session or of the toolkit's own install. It
+    /// can only take away. A reverse proxy of the customer's that publishes /api/summary must set it too.</summary>
     public const string PublicViewHeader = "X-Xrc-Public-View";
 
     public static void MapRestApi(this WebApplication app, bool collector = false)
@@ -48,7 +49,8 @@ public static class RestApi
 
         api.MapGet("/summary", (HttpContext http, QueryScope scope, TimeProvider clock, string? host, int? hours, DateTimeOffset? since,
                 DateTimeOffset? until, int? slotMinutes, int? top, CancellationToken ct) =>
-            Answer(http, scope, clock, host, ct, (q, now) => PublicView(http, q.Summary(now, q.Resolve(now, hours, since, until, slotMinutes), top ?? 10))));
+            Answer(http, scope, clock, host, ct, (q, now) =>
+                ForRest(q.Summary(now, q.Resolve(now, hours, since, until, slotMinutes), top ?? 10), http.Request.Headers.ContainsKey(PublicViewHeader))));
 
         // The trusted sources' own activity (the administrators): for the page's protected «Stato server» tab.
         api.MapGet("/admin-activity", (HttpContext http, QueryScope scope, TimeProvider clock, string? host, int? hours, DateTimeOffset? since,
@@ -150,8 +152,23 @@ public static class RestApi
         }).RequireAuthorization(KeyPolicies.Propose).AddEndpointFilter(RejectOversized);
     }
 
-    private static SummaryResult PublicView(HttpContext http, SummaryResult summary) =>
-        http.Request.Headers.ContainsKey(PublicViewHeader) ? summary with { AdminActivity = [] } : summary;
+    /// <summary>
+    /// The summary as <c>/api/summary</c> gives it. Never the administrators' activity: that route is the public map's,
+    /// whatever proxy is in front, and <c>adminActivity</c> is served by <c>/api/admin-activity</c> only. In the public
+    /// view (<see cref="PublicViewHeader"/>) the host alerts of an administrator's session or of the toolkit's install
+    /// keep their rule, time and counts, without address, account or command.
+    /// </summary>
+    public static SummaryResult ForRest(SummaryResult summary, bool publicView)
+    {
+        var rest = summary with { AdminActivity = null };
+        if (!publicView) return rest;
+        return rest with
+        {
+            HostAlerts = rest.HostAlerts
+                .Select(a => a.Maintenance || a.LinkedBy == "admin-session" ? a with { Ip = null, User = null, Command = null } : a)
+                .ToList(),
+        };
+    }
 
     private static async Task<IResult> Answer<T>(HttpContext http, QueryScope scope, TimeProvider clock, string? host, CancellationToken ct,
         Func<IntrusionQueries, DateTimeOffset, T> answer)

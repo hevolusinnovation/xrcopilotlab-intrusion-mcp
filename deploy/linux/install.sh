@@ -121,12 +121,19 @@ if [[ -n "${TRUSTED_SOURCES:-}" && "${TRUSTED_SOURCES,,}" != none ]]; then
     [[ -n "$src" ]] || continue
     addr="${src%/*}"; prefix=""
     if [[ "$src" == */* ]]; then prefix="${src#*/}"; fi
-    if valid_ipv4 "$addr"; then max=32
-    elif valid_ipv6 "$addr"; then max=128
-    else echo "TRUSTED_SOURCES: '$src' is not an IPv4 or IPv6 address or network (e.g. 203.0.113.10, 192.168.10.0/24, 2001:db8::/48)" >&2; exit 2
+    # The same rules as the service (TrustedNetworks): no network wider than a /8 (IPv4) or a /32 (IPv6), and an IPv4
+    # address written as IPv6 (::ffff:203.0.113.10) alone, without a prefix.
+    if valid_ipv4 "$addr"; then min=8; max=32
+    elif valid_ipv6 "$addr"; then min=32; max=128
+    else echo "TRUSTED_SOURCES: '$src' is not an IPv4 or IPv6 address or network (e.g. 203.0.113.10, 192.168.77.0/24, 2001:db8::/48)" >&2; exit 2
     fi
-    if [[ "$src" == */* ]] && ! [[ "$prefix" =~ ^[0-9]{1,3}$ ]] || { [[ -n "$prefix" ]] && (( 10#$prefix > max )); }; then
-      echo "TRUSTED_SOURCES: '$src': the network prefix must be 0-$max" >&2; exit 2
+    if [[ "$src" == */* ]]; then
+      if [[ "$addr" == *:* && ( "$addr" == *.* || "${addr,,}" == ::ffff:* ) ]]; then
+        echo "TRUSTED_SOURCES: '$src': an IPv4 address written as IPv6 goes without a prefix" >&2; exit 2
+      fi
+      if ! [[ "$prefix" =~ ^[0-9]{1,3}$ ]] || (( 10#$prefix < min || 10#$prefix > max )); then
+        echo "TRUSTED_SOURCES: '$src': the network prefix must be $min-$max (nothing wider than /$min)" >&2; exit 2
+      fi
     fi
     TRUSTED_LINES+=("Site__TrustedSources__${#TRUSTED_LINES[@]}=$src")
   done

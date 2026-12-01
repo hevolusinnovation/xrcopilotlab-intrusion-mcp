@@ -38,6 +38,9 @@ public class TrustedAdminTests
     [InlineData("10.88.0.0/24", "2001:db8::1", false)]
     [InlineData("10.88.0.0/24", "", false)]
     [InlineData("10.88.0.0/24", "not-an-ip", false)]
+    [InlineData("10.0.0.0/8", "10.200.1.1", true)]
+    [InlineData("2001:db8::/32", "2001:db8:ffff::1", true)]
+    [InlineData("::ffff:203.0.113.10", "203.0.113.10", true)]
     public void A_trusted_network_holds_its_addresses_and_no_others(string network, string ip, bool expected) =>
         Assert.Equal(expected, TrustedNetworks.Parse([network]).Contains(ip));
 
@@ -50,6 +53,15 @@ public class TrustedAdminTests
     [InlineData("office")]
     [InlineData("10.0.0.1 10.0.0.2")]
     [InlineData("10.0.0.0/24/8")]
+    // Wider than a /8 (IPv4) or a /32 (IPv6): that is not "the office", it is a good part of the internet.
+    [InlineData("0.0.0.0/0")]
+    [InlineData("10.0.0.0/7")]
+    [InlineData("::/0")]
+    [InlineData("2001:db8::/31")]
+    // An IPv4 address written as IPv6 is taken alone, never with a prefix (install.sh says the same).
+    [InlineData("::ffff:203.0.113.10/120")]
+    [InlineData("::ffff:cb00:710a/120")]
+    [InlineData("::203.0.113.10/120")]
     public void An_entry_that_is_not_an_address_or_a_network_is_refused(string entry)
     {
         Assert.False(TrustedNetworks.TryParseEntry(entry, out _));
@@ -86,9 +98,9 @@ public class TrustedAdminTests
         new(T0.AddMinutes(minute), LogEventKind.WebRequest, LogOrigin.WebAccess, ip, Method: "GET", Path: "/api/summary", Status: 401, Rule: "auth-failure");
 
     private static LogEvent Falco(int minute, string rule, string tag, string user, string command, string? path = null, string ip = "", int priority = 2,
-        string? linkedBy = null) =>
+        string? linkedBy = null, string? parent = null) =>
         new(T0.AddMinutes(minute), LogEventKind.HostAlert, LogOrigin.Falco, ip, User: user, Rule: rule, Detail: $"host,{tag}", Priority: priority,
-            Command: command, Path: path, LinkedBy: linkedBy, LoginUser: true);
+            Command: command, Parent: parent, Path: path, LinkedBy: linkedBy, LoginUser: true);
 
     private static List<LogEvent> AdminDay()
     {
@@ -137,8 +149,8 @@ public class TrustedAdminTests
     {
         var summary = Queries(AdminDay()).Summary(Now, new Period(T0, Now), 100);
 
-        var admin = summary.AdminActivity.ToDictionary(a => a.Ip);
-        Assert.Equal([AdminMac, Office], summary.AdminActivity.Select(a => a.Ip).Order(StringComparer.Ordinal));
+        var admin = summary.AdminActivity!.ToDictionary(a => a.Ip);
+        Assert.Equal([AdminMac, Office], summary.AdminActivity!.Select(a => a.Ip).Order(StringComparer.Ordinal));
         var office = admin[Office];
         Assert.Equal((83, 1, 12, 1, 0, 0), (office.SshLogins, office.SshFailures, office.FirewallBlocks, office.IdsAlerts, office.WafAlerts, office.WebAuthFailures));
         Assert.Equal(T0.AddMinutes(190), office.LastSeen);
@@ -152,7 +164,7 @@ public class TrustedAdminTests
     {
         var summary = Queries(AdminDay(), TrustedNetworks.None).Summary(Now, new Period(T0, Now), 100);
         Assert.Contains(summary.TopAttackers, r => r.Ip == Office);
-        Assert.Empty(summary.AdminActivity);
+        Assert.Empty(summary.AdminActivity!);
     }
 
     [Fact]
@@ -266,54 +278,139 @@ public class TrustedAdminTests
         MaintenanceWindows.Parse("start 2026-11-30T10:00:00Z 1.4.0\nend 2026-11-30T10:20:00Z 1.4.0\n"), ManagedFiles.None);
 
     [Fact]
-    public void Account_sudoers_and_persistence_alerts_during_an_install_are_the_toolkits_maintenance()
+    public void Account_sudoers_and_unit_alerts_of_the_installer_in_an_admin_session_are_the_toolkits_maintenance()
     {
         var events = new List<LogEvent>
         {
-            Login(55, Attacker, "deploy", "publickey"),
-            Falco(65, "XRC Account created or changed", "mitre_persistence", "deploy", "useradd --system xrcopilot-intrusion"),
-            Falco(66, "Read sensitive file untrusted", "mitre_credential_access", "deploy", "visudo -cqf /etc/sudoers.d/xrcopilotlab-vpn.tmp",
-                "/etc/sudoers.d/xrcopilotlab-vpn.tmp"),
+            Login(55, Office, "admin", "publickey"),
+            // No file: an account changed, by useradd started by the installer.
+            Falco(65, "XRC Account created or changed", "mitre_persistence", "admin", "useradd --system xrcopilot-intrusion", parent: "install.sh < sudo < bash < sshd"),
+            Falco(66, "Read sensitive file untrusted", "mitre_credential_access", "admin", "visudo -cqf /etc/sudoers.d/xrcopilotlab-vpn.tmp",
+                "/etc/sudoers.d/xrcopilotlab-vpn.tmp", parent: "install.sh < sudo"),
+            Falco(66, "Write below etc", "mitre_persistence", "admin", "install.sh --with audit", "/etc/systemd/system/xrcopilotlab-audit.service",
+                parent: "sudo < bash"),
             // Not account, sudoers or persistence: an alert like any other, even during the install.
-            Falco(67, "Run shell untrusted", "mitre_execution", "deploy", "sh -c id"),
+            Falco(67, "Run shell untrusted", "mitre_execution", "admin", "sh -c id", parent: "install.sh"),
+            // The administrator reading the shadow file by hand: not the installer's process.
+            Falco(68, "Read sensitive file untrusted", "mitre_credential_access", "admin", "cat /etc/shadow", "/etc/shadow", parent: "sudo < bash"),
+            // A key added: not a path the installer writes.
+            Falco(69, "XRC SSH authorized keys changed", "mitre_persistence", "admin", "tee -a /root/.ssh/authorized_keys", "/root/.ssh/authorized_keys",
+                parent: "install.sh"),
             // After the window: an alert like any other.
-            Falco(90, "XRC Account created or changed", "mitre_persistence", "deploy", "useradd backdoor"),
+            Falco(90, "XRC Account created or changed", "mitre_persistence", "admin", "useradd backdoor", parent: "install.sh"),
         };
 
-        var linked = HostAlertLinker.Link(events, TrustedNetworks.None, InstallAt10.Maintenance()).Where(e => e.Kind == LogEventKind.HostAlert).ToList();
-        Assert.Equal([true, true, false, false], linked.Select(e => e.Maintenance));
+        var linked = HostAlertLinker.Link(events, Trusted, InstallAt10.Maintenance()).Where(e => e.Kind == LogEventKind.HostAlert).ToList();
+        Assert.All(linked, e => Assert.Equal("admin-session", e.LinkedBy));
+        Assert.Equal([true, true, true, false, false, false, false], linked.Select(e => e.Maintenance));
 
-        var summary = Queries(events, TrustedNetworks.None, InstallAt10).Summary(Now, new Period(T0, Now), 100);
-        Assert.Equal(4, summary.HostAlerts.Count);
-        Assert.Equal(2, summary.HostAlerts.Count(a => a.Maintenance));
-        var report = Assert.Single(summary.TopAttackers);
-        // The two of the window do not count; the shell and the account after it do.
-        Assert.Equal(2, report.HostActivity.Sum(h => h.Alerts));
-        Assert.DoesNotContain(report.HostActivity, h => h.Rule == "Read sensitive file untrusted");
+        var summary = Queries(events, Trusted, InstallAt10).Summary(Now, new Period(T0, Now), 100);
+        Assert.Equal(7, summary.HostAlerts.Count);
+        Assert.Equal(3, summary.HostAlerts.Count(a => a.Maintenance));
     }
 
     [Fact]
-    public void Maintenance_alerts_alone_make_no_incident_and_no_attacker()
+    public void A_web_shell_reading_shadow_during_an_install_is_still_an_intrusion()
+    {
+        var events = new List<LogEvent>
+        {
+            new(T0.AddMinutes(60), LogEventKind.WebRequest, LogOrigin.WebAccess, Attacker, Method: "GET", Path: "/cgi-bin/ping?host=;id", Status: 200,
+                Rule: "command-injection"),
+            Falco(62, "Read sensitive file untrusted", "mitre_credential_access", "www-data", "cat /etc/shadow", "/etc/shadow", priority: 1,
+                parent: "sh < php-fpm8.3 < nginx") with { LoginUser = false },
+        };
+        var alert = HostAlertLinker.Link(events, Trusted, InstallAt10.Maintenance()).Single(e => e.Kind == LogEventKind.HostAlert);
+        Assert.Equal(("web-exploit", false), (alert.LinkedBy, alert.Maintenance));
+
+        var summary = Queries(events, Trusted, InstallAt10).Summary(Now, new Period(T0, Now), 100);
+        var report = Assert.Single(summary.TopAttackers);
+        Assert.Equal(nameof(Severity.Critical), report.Severity);
+        Assert.Contains(PostureChecks.Evaluate(Facts(), summary), f => f.Id == "incident-web-exploit");
+        // What the page's badge reads: an alert with an address, not maintenance.
+        Assert.Contains(summary.HostAlerts, a => a.Ip is not null && !a.Maintenance);
+    }
+
+    [Fact]
+    public void An_untrusted_session_adding_a_unit_during_an_install_is_not_masked()
     {
         var events = new List<LogEvent>
         {
             Login(55, Attacker, "deploy", "publickey"),
-            Falco(65, "XRC Account created or changed", "mitre_persistence", "deploy", "useradd --system xrcopilot-intrusion", priority: 1),
-            // Unlinked and critical: root from the installer, with no login.
-            Falco(66, "XRC Account created or changed", "mitre_persistence", "root", "groupadd vpn-admin", priority: 1) with { LoginUser = false },
+            Falco(65, "XRC Account created or changed", "mitre_persistence", "deploy", "useradd backdoor", parent: "install.sh"),
+            Falco(66, "Write below etc", "mitre_persistence", "deploy", "systemctl enable x", "/etc/systemd/system/xrcopilotlab-x.service", parent: "systemctl"),
         };
-        var summary = Queries(events, TrustedNetworks.None, InstallAt10).Summary(Now, new Period(T0, Now), 100);
+        var linked = HostAlertLinker.Link(events, Trusted, InstallAt10.Maintenance()).Where(e => e.Kind == LogEventKind.HostAlert).ToList();
+        Assert.All(linked, e => Assert.Equal(("ssh-session", false), (e.LinkedBy, e.Maintenance)));
+
+        var summary = Queries(events, Trusted, InstallAt10).Summary(Now, new Period(T0, Now), 100);
+        Assert.Contains(nameof(AttackType.Persistence), Assert.Single(summary.TopAttackers).AttackTypes);
+        Assert.Contains(PostureChecks.Evaluate(Facts(), summary), f => f.Id == "incident-ssh-login");
+    }
+
+    [Fact]
+    public void Maintenance_alerts_alone_make_no_incident_and_no_unlinked_alarm()
+    {
+        var events = new List<LogEvent>
+        {
+            Login(55, Office, "admin", "publickey"),
+            Falco(65, "XRC Account created or changed", "mitre_persistence", "admin", "useradd --system xrcopilot-intrusion", priority: 1, parent: "install.sh"),
+            // Unlinked and critical: root from the installer, with no login.
+            Falco(66, "XRC Account created or changed", "mitre_persistence", "root", "groupadd vpn-admin", priority: 1, parent: "install.sh") with { LoginUser = false },
+        };
+        var summary = Queries(events, Trusted, InstallAt10).Summary(Now, new Period(T0, Now), 100);
         Assert.Empty(summary.TopAttackers);
         Assert.All(summary.HostAlerts, a => Assert.True(a.Maintenance));
         var ids = PostureChecks.Evaluate(Facts(), summary).Select(f => f.Id).ToList();
         Assert.DoesNotContain("incident-ssh-login", ids);
         Assert.DoesNotContain("host-alerts-unlinked", ids);
 
-        // The same alerts with no install recorded: as before.
-        var before = Queries(events, TrustedNetworks.None).Summary(Now, new Period(T0, Now), 100);
-        var beforeIds = PostureChecks.Evaluate(Facts(), before).Select(f => f.Id).ToList();
-        Assert.Contains("incident-ssh-login", beforeIds);
-        Assert.Contains("host-alerts-unlinked", beforeIds);
+        // The same alerts with no install recorded: the unlinked one is an alarm again.
+        var before = Queries(events, Trusted).Summary(Now, new Period(T0, Now), 100);
+        Assert.Contains("host-alerts-unlinked", PostureChecks.Evaluate(Facts(), before).Select(f => f.Id));
+    }
+
+    [Fact]
+    public void A_window_lasts_at_most_an_hour_even_with_a_late_end()
+    {
+        var windows = MaintenanceWindows.Parse("start 2026-11-30T10:00:00Z 1.4.0\nend 2026-11-30T13:00:00Z 1.4.0\n");
+        Assert.True(windows.Contains(Utc(11, 2)));
+        Assert.False(windows.Contains(Utc(11, 3)));
+        Assert.False(windows.Contains(Utc(12, 30)));
+    }
+
+    // ---- What the public map may show ----
+
+    [Fact]
+    public void The_rest_summary_never_carries_the_administrators_and_the_public_view_blanks_their_alerts()
+    {
+        var events = new List<LogEvent>
+        {
+            Login(55, Office, "admin", "publickey"),
+            Falco(65, "XRC Account created or changed", "mitre_persistence", "admin", "useradd --system xrcopilot-intrusion", parent: "install.sh"),
+            Falco(100, "Read sensitive file untrusted", "mitre_credential_access", "admin", "cat /etc/shadow", "/etc/shadow", parent: "sudo"),
+            Login(110, Attacker, "deploy", "publickey"),
+            Falco(115, "Read sensitive file untrusted", "mitre_credential_access", "deploy", "cat /etc/shadow", "/etc/shadow"),
+        };
+        var summary = Queries(events, Trusted, InstallAt10).Summary(Now, new Period(T0, Now), 100);
+        Assert.NotEmpty(summary.AdminActivity!);
+
+        var rest = Server.RestApi.ForRest(summary, publicView: false);
+        Assert.Null(rest.AdminActivity);
+        var json = System.Text.Json.JsonSerializer.Serialize(rest, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        Assert.DoesNotContain("adminActivity", json, StringComparison.Ordinal);
+        Assert.Contains(Office, json, StringComparison.Ordinal);   // with the key and no public header: as the MCP tool
+
+        var open = Server.RestApi.ForRest(summary, publicView: true);
+        Assert.Equal(3, open.HostAlerts.Count);
+        Assert.All(open.HostAlerts.Where(a => a.LinkedBy == "admin-session" || a.Maintenance), a =>
+        {
+            Assert.Null(a.Ip);
+            Assert.Null(a.User);
+            Assert.Null(a.Command);
+        });
+        var attacker = Assert.Single(open.HostAlerts, a => a.LinkedBy == "ssh-session");
+        Assert.Equal((Attacker, "deploy"), (attacker.Ip, attacker.User));
+        Assert.DoesNotContain(Office, System.Text.Json.JsonSerializer.Serialize(open), StringComparison.Ordinal);
     }
 
     // ---- Files written by the toolkit ----
@@ -390,7 +487,7 @@ public class TrustedAdminTests
         var dir = Directory.CreateTempSubdirectory("xrc-toolkit-");
         try
         {
-            var records = new ToolkitRecordFiles(dir.FullName);
+            var records = new ToolkitRecordFiles(dir.FullName, null, RootOwned(dir.FullName));
             Assert.Equal(0, records.Managed().Count);
             Assert.False(records.Maintenance().Contains(Utc(10, 5)));
 
@@ -402,8 +499,36 @@ public class TrustedAdminTests
             // A directory where the file should be: nothing recognised, as without a manifest.
             var odd = Directory.CreateTempSubdirectory("xrc-toolkit-odd-");
             Directory.CreateDirectory(Path.Combine(odd.FullName, ToolkitRecordFiles.ManagedName));
+            Assert.Equal(0, new ToolkitRecordFiles(odd.FullName, null, RootOwned(odd.FullName)).Managed().Count);
             Assert.Equal(0, new ToolkitRecordFiles(odd.FullName).Managed().Count);
             odd.Delete(true);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(1000u, 0x41ED, 0x81A4)]   // the directory is not root's
+    [InlineData(0u, 0x41FF, 0x81A4)]      // the directory is world-writable (0777)
+    [InlineData(0u, 0x41FD, 0x81A4)]      // the directory is group-writable (0775)
+    [InlineData(0u, 0x41ED, 0x81B6)]      // the file is world-writable (0666)
+    [InlineData(0u, 0x41ED, 0xA1FF)]      // the file is a link
+    public void Records_anyone_but_root_could_write_are_ignored(uint dirUid, int dirMode, int fileMode)
+    {
+        var dir = Directory.CreateTempSubdirectory("xrc-toolkit-own-");
+        try
+        {
+            File.WriteAllText(Path.Combine(dir.FullName, ToolkitRecordFiles.ManagedName), $"{Sets}\ta1\tt\n");
+            File.WriteAllText(Path.Combine(dir.FullName, ToolkitRecordFiles.MaintenanceName), "start 2026-11-30T10:00:00Z 1.4.0\n");
+            ToolkitRecordFiles.Ownership? Stat(string path, uint dUid, int dMode, int fMode) =>
+                path == dir.FullName ? new(dUid, dMode) : new(0u, fMode);
+
+            var bad = new ToolkitRecordFiles(dir.FullName, null, p => Stat(p, dirUid, dirMode, fileMode));
+            Assert.Equal(0, bad.Managed().Count);
+            Assert.False(bad.Maintenance().Contains(Utc(10, 5)));
+
+            var good = new ToolkitRecordFiles(dir.FullName, null, p => Stat(p, 0u, 0x41ED, 0x81A4));   // root, 0755 and 0644
+            Assert.Equal(1, good.Managed().Count);
+            Assert.True(good.Maintenance().Contains(Utc(10, 5)));
         }
         finally { dir.Delete(true); }
     }
@@ -431,6 +556,10 @@ public class TrustedAdminTests
     }
 
     // ---- Helpers ----
+
+    /// <summary>The ownership install.sh gives the records (root, 0755 directory, 0644 files), whatever the test machine's.</summary>
+    private static Func<string, ToolkitRecordFiles.Ownership?> RootOwned(string dir) =>
+        p => p == dir ? new(0u, 0x41ED) : Directory.Exists(p) ? new(0u, 0x41ED) : new(0u, 0x81A4);
 
     private static HostFacts Facts() => new(Now, [], [], null);
 

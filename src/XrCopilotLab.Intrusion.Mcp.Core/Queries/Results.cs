@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using XrCopilotLab.Intrusion.Mcp.Core.Geo;
 using XrCopilotLab.Intrusion.Mcp.Core.Sources;
 
@@ -189,10 +190,10 @@ public sealed record SummaryResult(
     IReadOnlyList<MapPoint> MapPoints,
     IReadOnlyList<HostAlert> HostAlerts,
     string? GeoAttribution,
-    IReadOnlyList<AdminActivity>? AdminActivity = null)
+    // The trusted sources' own activity, newest first: never in the attackers, the map or the totals. Null (and absent
+    // from the JSON) in the REST summary, which the public map reads: there it is /api/admin-activity, behind the password.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<AdminActivity>? AdminActivity = null)
 {
-    /// <summary>The trusted sources' own activity, newest first: never in the attackers, the map or the totals.</summary>
-    public IReadOnlyList<AdminActivity> AdminActivity { get; init; } = AdminActivity ?? [];
 
     public UntrustedFields Untrusted => UntrustedFields.Attacker;
 }

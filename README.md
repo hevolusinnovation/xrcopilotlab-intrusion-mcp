@@ -1079,7 +1079,7 @@ sudo PUBLIC_URL=https://guardiano.cliente.it/intrusion-mcp ./install.sh
 | `PUBLIC_URL` | The address XRCopilotLab uses, on the customer's domain (`https://…`): the DNS name, nginx with TLS and the firewall must already be in place (see [Where it answers](#3-where-it-answers)) |
 | `SITE_TITLE` | The monitoring page's title for this installation (default *Hevolus Intrusion MCP*), at most 60 characters |
 | `SITE_LOGO` | An image (svg, png, webp, jpg) for the page's logo, copied to `/etc/xrcopilotlab-intrusion-mcp/`; without it, the Hevolus logo |
-| `TRUSTED_SOURCES` | The addresses and networks the administrators work from, IPv4/IPv6 or CIDR, separated by spaces or commas (`"203.0.113.10 10.88.0.0/24 192.168.10.0/24"`); `none` forgets them. Anything else stops the install with the entry's name |
+| `TRUSTED_SOURCES` | The addresses and networks the administrators work from, IPv4/IPv6 or CIDR, separated by spaces or commas (`"203.0.113.10 10.88.0.0/24 192.168.10.0/24"`); `none` forgets them. Nothing wider than a /8 (IPv4) or a /32 (IPv6); an IPv4-mapped IPv6 address only without a prefix. Anything else stops the install with the entry's name |
 
 It goes to `/etc/xrcopilotlab-intrusion-mcp/site.env`; a later run without it keeps the file. Remove the file to forget it.
 
@@ -1087,7 +1087,8 @@ It goes to `/etc/xrcopilotlab-intrusion-mcp/site.env`; a later run without it ke
 and the administrator's VPN address look like attackers: hundreds of SSH logins with a key, Suricata's "SSH scan" on the
 quick connections, the page's 401s. With it, what those addresses do is never an attacker's row, a map point, a campaign
 or an attack total: it is listed apart, as *Accessi di amministrazione* on the protected «Stato server» tab
-(`adminActivity` in the summary, `/api/admin-activity`; never on the public Mappa). A fail2ban ban stays a ban, and a
+(`adminActivity` in the MCP tool `intrusion_summary` and in `/api/admin-activity`, behind the page's password; never
+in `/api/summary`, which the public Mappa reads). A fail2ban ban stays a ban, and a
 Falco alert in their SSH session stays an alert, labelled `admin-session` (a trusted PC can be compromised too) — only
 `incident-ssh-login` no longer fires on it. That incident, and the attack type `LoginAfterFailures`, also need a login
 **with a password** (or keyboard-interactive) after the failures: a key after a mistyped password is not an intrusion.
@@ -1095,7 +1096,19 @@ Every run of `install.sh` also records, as root, in `/var/lib/xrcopilotlab-toolk
 and the units, drop-ins, links and sudoers rule it wrote, with their SHA-256 (`managed.tsv`): the audit does not report
 them as *something new that starts by itself* as long as they are as the toolkit wrote them (same path **and** same
 hash; a name is never enough), and Falco's alerts on accounts, sudoers and units raised while it ran (two minutes either
-side) are marked *manutenzione del toolkit*: shown, never an incident or the *compromesso* badge.
+side) are marked *manutenzione del toolkit*: shown, never an incident or the *compromesso* badge. Only alerts with no
+address or in an administrator's session, only on what the installer writes (`/etc/systemd/system`, `/etc/sudoers.d`,
+the account files, `/etc/cron.d/xrcopilotlab*`), and, when Falco names the process, only from the installer or the tools
+it runs (`useradd`, `visudo`, `systemctl`, `dpkg`, `apt`, `xrc-*`…): a web shell or an untrusted SSH session is never
+maintenance. A window lasts at most an hour.
+
+- **Trusting the VPN's whole network trusts every VPN user.** When the VPN also has users who do not administer the
+  server (a colleague's phone, a site's router), list only the administrators' devices (`10.88.0.5 10.88.0.6`), not
+  `10.88.0.0/24`.
+- **On a collector**, `Site:TrustedSources` applies to every host it receives events from.
+- **The public view.** The package's nginx sends `X-Xrc-Public-View: 1` on the public routes: `/api/summary` then
+  blanks the address, account and command of the Falco alerts of an administrator's session or of the toolkit's own
+  install. A reverse proxy of your own that publishes `/api/summary` without a password must set the same header.
 
 Options: `--new-key` (replace the key), `--propose-key` (a second key that may also propose fixes), `--no-start` (install without starting, for images built ahead), and
 `--with` to install the security packages the server does not have yet:
@@ -1735,7 +1748,7 @@ records the key's id as its source (`mcp:propose`, `api:propose`).
 | `Connection:PublicUrl` | — | The customer's own public address for XRCopilotLab (`https://guardiano.cliente.it/intrusion-mcp`; `PUBLIC_URL` at install). When set, it is the address; without it a test tunnel gives a temporary one |
 | `Site:Title` | *Hevolus Intrusion MCP* | The monitoring page's title (`SITE_TITLE` at install) |
 | `Site:LogoFile` | — | The page's logo, an svg/png/webp/jpg file (`SITE_LOGO` at install); missing or not an image: the Hevolus logo |
-| `Site:TrustedSources` | — | The administrators' addresses and networks (`TRUSTED_SOURCES` at install; `Site__TrustedSources__0=…`): never attackers, map points or attack totals, listed as `adminActivity`. A wrong entry stops the service at start, with its name |
+| `Site:TrustedSources` | — | The administrators' addresses and networks (`TRUSTED_SOURCES` at install; `Site__TrustedSources__0=…`): never attackers, map points or attack totals, listed as `adminActivity`. Nothing wider than /8 or /32. A wrong entry stops the service at start, with its name in the journal; the list in use is logged at start |
 | `Connection:TunnelUrlFile` | `/var/lib/.../tunnel/url` | Where a test tunnel writes its temporary public address |
 | `Logs:LocalAddresses` | the interfaces' addresses | The server's own addresses, to tell an attack coming in from a connection the server opened |
 | `Logs:TimeZone` | system zone | IANA id; fail2ban writes local time |
@@ -1886,7 +1899,7 @@ Variables, given before the command (`sudo VAR=value ./install.sh …`). All opt
 |---|---|---|
 | `INTRUSION_MCP_API_KEY` | asked on the terminal | The key XRCopilotLab will send (24 characters or more). Useful for an unattended install; only its SHA-256 is stored |
 | `PUBLIC_URL` | — | The address XRCopilotLab uses, on the customer's own domain, `https://…` (e.g. `https://guardiano.cliente.it/intrusion-mcp`). Shown on the page and to the agent. Without it: a test tunnel, or none |
-| `TRUSTED_SOURCES` | — | The administrators' own addresses and networks (IPv4/IPv6, CIDR; `"203.0.113.10 10.88.0.0/24"`): never attackers or map points, shown apart as administration. `none` forgets them; kept by later runs that give none |
+| `TRUSTED_SOURCES` | — | The administrators' own addresses and networks (IPv4/IPv6, CIDR; `"203.0.113.10 10.88.0.0/24"`): never attackers or map points, shown apart as administration. `none` forgets them; kept by later runs that give none. At most a /8 (IPv4) or /32 (IPv6); a whole VPN network trusts every VPN user |
 | `DASHBOARD_PORT` | `8471` | Port of the monitoring page (HTTPS). Not 80 or 443, so the customer's sites are not touched |
 | `DASHBOARD_ALLOW` | loopback and private networks | Who may open the page: addresses or networks separated by spaces (`"192.168.1.0/24 10.8.0.0/24"`) |
 | `DASHBOARD_USER` | `admin` | The user of the page's protected tabs (Da sistemare, Stato server); the Mappa tab is public |

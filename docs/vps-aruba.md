@@ -192,8 +192,10 @@ sudo VPN_LAN=none VPN_ENDPOINT=IP_VPS \
   VPN, la rete della sede da cui lavorate), separati da spazi o virgole, IPv4/IPv6 o reti CIDR. Non diventano mai
   attaccanti né punti sulla mappa: i vostri accessi SSH, i blocchi del firewall e gli alert che generano compaiono a parte,
   nel riquadro «Accessi di amministrazione» della scheda «Stato server». Un ban resta un ban. Un valore che non è un
-  indirizzo o una rete ferma l'installazione; `TRUSTED_SOURCES=none` li dimentica, senza la variabile restano quelli di
-  prima;
+  indirizzo o una rete (o una rete più larga di /8 in IPv4, /32 in IPv6) ferma l'installazione; `TRUSTED_SOURCES=none`
+  li dimentica, senza la variabile restano quelli di prima. Attenzione: fidarsi di tutta la rete della VPN
+  (`10.88.0.0/24`) vuol dire fidarsi di **ogni** utente VPN; se nella VPN ci sono anche persone o sedi che non
+  amministrano il server, mettete solo gli indirizzi VPN dei vostri dispositivi (es. `10.88.0.5`);
 - se al passo 2 mancava `/sys/kernel/btf/vmlinux`, togliete `falco` dall'elenco;
 - `audit` guarda il server stesso (account, chiavi SSH, cosa parte da solo); `remediation` installa `xrc-remediate`,
   con cui **voi** approvate le correzioni proposte da un agente (passo 12). Da sole non cambiano niente.

@@ -58,7 +58,15 @@ builder.Services.AddSingleton(policy);
 // The administrators' own addresses (Site:TrustedSources): never attackers. A wrong entry stops the start, with its name,
 // rather than leaving the office on the map as an attacker.
 var siteOptions = builder.Configuration.GetSection(SiteOptions.SectionName).Get<SiteOptions>() ?? new SiteOptions();
-builder.Services.AddSingleton(TrustedNetworks.Parse(siteOptions.TrustedSources));
+TrustedNetworks trustedSources;
+try { trustedSources = TrustedNetworks.Parse(siteOptions.TrustedSources); }
+catch (FormatException ex)
+{
+    // Written to the journal (stderr), and no start: systemd shows it, install.sh points at journalctl.
+    Console.Error.WriteLine($"error: {ex.Message}. Fix /etc/xrcopilotlab-intrusion-mcp/site.env (or TRUSTED_SOURCES at install) and restart.");
+    return 1;
+}
+builder.Services.AddSingleton(trustedSources);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddHttpContextAccessor();
 var connection = builder.Configuration.GetSection(ConnectionOptions.SectionName).Get<ConnectionOptions>() ?? new ConnectionOptions();
@@ -129,9 +137,11 @@ else
     builder.Services.AddSingleton<ILogSource>(sp => new FileLogSource(logs, sp.GetRequiredService<ILogger<FileLogSource>>()));
     builder.Services.AddSingleton<ISourceResolver>(sp => new SingleSourceResolver(sp.GetRequiredService<ILogSource>()));
     // What install.sh recorded as root: the files it wrote and when it ran (/var/lib/xrcopilotlab-toolkit).
-    var records = new ToolkitRecordFiles(logs.ToolkitStateDir);
-    builder.Services.AddSingleton<IToolkitRecords>(records);
-    builder.Services.AddSingleton<IHostInspector>(sp => new SystemHostInspector(logs, connection, sp.GetRequiredService<ILogger<SystemHostInspector>>(), records));
+    ToolkitRecordFiles? records = null;
+    builder.Services.AddSingleton<IToolkitRecords>(sp => records ??= new ToolkitRecordFiles(logs.ToolkitStateDir,
+        sp.GetRequiredService<ILoggerFactory>().CreateLogger<ToolkitRecordFiles>()));
+    builder.Services.AddSingleton<IHostInspector>(sp => new SystemHostInspector(logs, connection, sp.GetRequiredService<ILogger<SystemHostInspector>>(),
+        sp.GetRequiredService<IToolkitRecords>()));
     // Documentation addresses (RFC 5737) never reach a real host from the internet: they are the Docker lab's attackers,
     // and get the invented places of the simulated mode, so the lab's map has cities. Every other address: DB-IP.
     builder.Services.AddSingleton<IGeoLocator>(sp => new DocumentationAwareGeo(GeoDatabaseLoader.Load(geoOptions, sp.GetRequiredService<ILoggerFactory>().CreateLogger("Geo"))));
@@ -171,6 +181,10 @@ var otel = builder.Services.AddOpenTelemetry().WithTracing(t => t.AddAspNetCoreI
 if (!string.IsNullOrWhiteSpace(aiConn)) otel.UseAzureMonitor(o => o.ConnectionString = aiConn);
 
 var app = builder.Build();
+{
+    var trusted = app.Services.GetRequiredService<TrustedNetworks>();
+    app.Logger.LogInformation("Trusted sources (Site:TrustedSources): {Trusted}", trusted.IsEmpty ? "none" : string.Join(", ", trusted.Networks));
+}
 
 // The monitoring page: static files only, no data in them. Its data comes from /api, with a key (added by the
 // package's nginx, or typed by the person when the page is opened directly).

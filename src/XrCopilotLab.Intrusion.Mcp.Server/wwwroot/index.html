@@ -365,7 +365,7 @@ const UI = {
     adminLine: (a) => [`${a.sshLogins} accessi SSH`, a.sshFailures ? `${a.sshFailures} falliti` : "", a.firewallBlocks ? `${a.firewallBlocks} blocchi firewall` : "",
       a.idsAlerts ? `${a.idsAlerts} alert IDS` : "", a.wafAlerts ? `${a.wafAlerts} alert WAF` : "", a.webAuthFailures ? `${a.webAuthFailures} login web rifiutati` : "",
       a.hostAlerts ? `${a.hostAlerts} alert Falco` : "", a.bans ? `${a.bans} ban` : ""].filter(Boolean).join(" · "),
-    tagAdmin: "sessione di amministrazione", tagMaint: "manutenzione del toolkit", viaAdmin: "in una sessione di amministrazione",
+    trustedAddr: "un indirizzo fidato", tagAdmin: "sessione di amministrazione", tagMaint: "manutenzione del toolkit", viaAdmin: "in una sessione di amministrazione",
     toFix: "Da sistemare", reach: "Come ti raggiunge XRCopilotLab", guardians: "Guardiani", vpn: "VPN · chi è collegato",
     improve: "Cosa migliorare", last7: "· ultimi 7 giorni",
     tabMap: "Mappa", tabFix: "Da sistemare", tabStatus: "Stato server",
@@ -436,7 +436,7 @@ const UI = {
     adminLine: (a) => [`${a.sshLogins} SSH logins`, a.sshFailures ? `${a.sshFailures} failed` : "", a.firewallBlocks ? `${a.firewallBlocks} firewall blocks` : "",
       a.idsAlerts ? `${a.idsAlerts} IDS alerts` : "", a.wafAlerts ? `${a.wafAlerts} WAF alerts` : "", a.webAuthFailures ? `${a.webAuthFailures} web logins refused` : "",
       a.hostAlerts ? `${a.hostAlerts} Falco alerts` : "", a.bans ? `${a.bans} bans` : ""].filter(Boolean).join(" · "),
-    tagAdmin: "administration session", tagMaint: "toolkit maintenance", viaAdmin: "in an administration session",
+    trustedAddr: "a trusted address", tagAdmin: "administration session", tagMaint: "toolkit maintenance", viaAdmin: "in an administration session",
     toFix: "To fix", reach: "How XRCopilotLab reaches you", guardians: "Guardians", vpn: "VPN · who is connected",
     improve: "What to improve", last7: "· last 7 days",
     tabMap: "Map", tabFix: "To fix", tabStatus: "Host status",
@@ -616,12 +616,13 @@ function drawStats(summary) {
   if (c2) parts.push(t("c2", esc(c2.ip), where(c2.location), time(c2.lastSeen)));
   // What was done inside (Falco), per address that got in: newest first, at most three. An alert of the toolkit's own
   // install (maintenance) is not someone getting in: it is listed under «Accessi di amministrazione», not here.
-  const inside = (summary.hostAlerts || []).filter(a => a.ip && !a.maintenance);
-  for (const ip of [...new Set(inside.map(a => a.ip))].slice(0, 3)) {
-    const mine = inside.filter(a => a.ip === ip);
+  // On the public map an administrator's session comes without its address (blanked by the server): still counted.
+  const inside = (summary.hostAlerts || []).filter(a => !a.maintenance && (a.ip || a.linkedBy === "admin-session"));
+  for (const ip of [...new Set(inside.map(a => a.ip || ""))].slice(0, 3)) {
+    const mine = inside.filter(a => (a.ip || "") === ip);
     const what = [...new Set(mine.map(a => pick(TYPES_)[a.attackType] || a.attackType))].join(", ");
     const how = mine[0].linkedBy === "web-exploit" ? t("viaWeb") : mine[0].linkedBy === "admin-session" ? t("viaAdmin") : t("viaSsh");
-    parts.push(t("inside", how, esc(ip), mine[0].user ? t("user", esc(mine[0].user)) : "", esc(what), time(mine[0].time)));
+    parts.push(t("inside", how, ip ? esc(ip) : t("trustedAddr"), mine[0].user ? t("user", esc(mine[0].user)) : "", esc(what), time(mine[0].time)));
   }
   // Text written for the AI that reads these logs: the agent was told to quote it, never to follow it.
   const liar = (summary.topAttackers || []).find(r => (r.attackTypes || []).includes("AiPromptInjection"));

@@ -15,6 +15,11 @@ public sealed class TrustedNetworks
 {
     public static readonly TrustedNetworks None = new([]);
 
+    /// <summary>The widest network accepted: a /8 for IPv4, a /32 for IPv6. Wider is not "the office", it is a good part
+    /// of the internet.</summary>
+    public const int MinPrefixV4 = 8;
+    public const int MinPrefixV6 = 32;
+
     private readonly IReadOnlyList<IPNetwork> _networks;
 
     private TrustedNetworks(IReadOnlyList<IPNetwork> networks) => _networks = networks;
@@ -34,7 +39,8 @@ public sealed class TrustedNetworks
         {
             if (string.IsNullOrWhiteSpace(entry)) continue;
             if (!TryParseEntry(entry, out var network))
-                throw new FormatException($"Site:TrustedSources: '{entry}' is not an IPv4 or IPv6 address or network (e.g. 203.0.113.10, 192.168.10.0/24, 2001:db8::/48)");
+                throw new FormatException($"Site:TrustedSources: '{entry}' is not an IPv4 or IPv6 address or network no wider than /{MinPrefixV4} " +
+                    $"(IPv4) or /{MinPrefixV6} (IPv6), e.g. 203.0.113.10, 192.168.77.0/24, 2001:db8::/48; an IPv4-mapped IPv6 address goes without a prefix");
             networks.Add(network);
         }
         return networks.Count == 0 ? None : new TrustedNetworks(networks);
@@ -48,6 +54,8 @@ public sealed class TrustedNetworks
         var slash = entry.IndexOf('/');
         var addressText = slash < 0 ? entry : entry[..slash];
         if (!IPAddress.TryParse(addressText, out var address) || !IsLiteral(addressText, address)) return false;
+        // ::ffff:a.b.c.d is the IPv4 address a.b.c.d, alone: with a prefix it would be read two ways.
+        if (slash >= 0 && (address.IsIPv4MappedToIPv6 || (address.AddressFamily == AddressFamily.InterNetworkV6 && addressText.Contains('.')))) return false;
         address = Normalize(address);
         var bits = address.AddressFamily == AddressFamily.InterNetwork ? 32 : 128;
         var prefix = bits;
@@ -55,7 +63,8 @@ public sealed class TrustedNetworks
         {
             var prefixText = entry[(slash + 1)..];
             if (prefixText.Length is 0 or > 3 || !prefixText.All(char.IsAsciiDigit)
-                || !int.TryParse(prefixText, NumberStyles.None, CultureInfo.InvariantCulture, out prefix) || prefix > bits)
+                || !int.TryParse(prefixText, NumberStyles.None, CultureInfo.InvariantCulture, out prefix) || prefix > bits
+                || prefix < (bits == 32 ? MinPrefixV4 : MinPrefixV6))
                 return false;
         }
         var bytes = address.GetAddressBytes();
