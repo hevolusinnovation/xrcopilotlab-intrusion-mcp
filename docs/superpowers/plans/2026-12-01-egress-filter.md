@@ -2,7 +2,7 @@
 
 > **Per chi esegue:** un task alla volta, test prima del codice, commit a fine task. Checkbox `- [ ]` per seguire.
 
-**Obiettivo:** sentinel filtra il traffico che esce dalla VPN: DNS con lista minacce e pagina "Bloccato da AES
+**Obiettivo:** il VPS filtra il traffico che esce dalla VPN: DNS con lista minacce e pagina "Bloccato da Example
 Sentinel", IP malevoli respinti nel firewall; prima in osservazione, il blocco si accende con `xrc-remediate approve`.
 
 **Architettura:** guardiano `egressfilter` (Unbound + RPZ, ipset, nginx per la pagina di blocco, timer di
@@ -37,7 +37,7 @@ firewall o resolver.
   (`https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt`).
 - Un aggiornamento che fallisce un controllo lascia le liste precedenti. Nuova lista accettata solo se ha almeno
   metà delle voci della precedente buona (e almeno 1000 domini / 100 reti alla prima).
-- Nessun push su origin; nessuna modifica al checkout principale `/Users/gzileni/Hevolus/xrcopilotlab-intrusion-mcp`.
+- Nessun push su origin senza richiesta; nessuna modifica al checkout principale di chi sviluppa.
 
 ## Punti da sorvegliare in revisione
 
@@ -221,7 +221,7 @@ http://xrc-egress-test.invalid (deve comparire la pagina di blocco), poi lancia 
 - `docs/vps-aruba.md`: passo 13 "Filtro in uscita".
 - Commit `docs(egress): filtro in uscita nella guida VPN, nel README e nel VPS`.
 
-### Task 6: prova su sentinel (controller, non subagente)
+### Task 6: prova sul VPS (controller, non subagente)
 
 - Installazione dal ramo con `install.sh --with egressfilter` sul VPS (stesso modo usato per le correzioni).
 - Controlli: `xrc-egress status`; RSS di Unbound (`ps -o rss`) sotto 600 MB, altrimenti `tif.mini`; da ufficio

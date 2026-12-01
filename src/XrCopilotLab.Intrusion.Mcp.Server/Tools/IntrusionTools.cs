@@ -85,7 +85,8 @@ public sealed class IntrusionTools(QueryScope scope, IHttpContextAccessor http, 
     [McpServerTool(Name = "intrusion_ip_detail", ReadOnly = true),
      Description(
         "Everything one address did in the period: the summary row, any suspicious login, and the timeline of its events " +
-        "(failed and successful logins, fail2ban matches and bans, blocked connections, web attacks, CrowdSec alerts, Suricata alerts, ModSecurity alerts (with the CRS anomaly score), and the Falco alerts of the session it opened), newest first, up to 200." + UntrustedHelp)]
+        "(failed and successful logins, fail2ban matches and bans, blocked connections, web attacks, CrowdSec alerts, Suricata alerts, ModSecurity alerts (with the CRS anomaly score), and the Falco alerts of the session it opened), newest first, up to 200. " +
+        "trusted=true: the address is one the administrators work from (Site:TrustedSources): its events are there, it has no attacker's report." + UntrustedHelp)]
     public async Task<IpDetailResult> IpDetail(
         [Description("The source address (IPv4 or IPv6).")] string ip,
         [Description(PeriodHelp)] int? hours = null,
@@ -116,7 +117,8 @@ public sealed class IntrusionTools(QueryScope scope, IHttpContextAccessor http, 
      Description(
         "The picture of a period in one call: totals, attempts by attack type and by country, the most targeted closed ports, the top attackers, distributed " +
         "campaigns (one account tried from many addresses, each under the ban threshold), suspicious logins, map points " +
-        "(latitude, longitude, severity) ready for a map, and the latest Falco alerts on the host. Use it for a report or a dashboard." + UntrustedHelp)]
+        "(latitude, longitude, severity) ready for a map, and the latest Falco alerts on the host. The administrators' own addresses " +
+        "(Site:TrustedSources) are never attackers, map points or attack totals: what they did is in adminActivity. Use it for a report or a dashboard." + UntrustedHelp)]
     public async Task<SummaryResult> Summary(
         [Description(PeriodHelp)] int? hours = null,
         [Description("Start of the period (ISO 8601). Null = now minus hours.")] DateTimeOffset? since = null,
@@ -133,7 +135,9 @@ public sealed class IntrusionTools(QueryScope scope, IHttpContextAccessor http, 
      Description(
         "What happened inside the host, as Falco saw it: sensitive files read (/etc/shadow, keys), shells started by the web server, " +
         "SSH keys or accounts added, logs cleared, crypto miners. Each alert is tied, when possible, to the address that opened the SSH " +
-        "session (ssh-session) or sent the web exploit (web-exploit) just before; unlinked ones are the host's alone and worth a look. " +
+        "session (ssh-session; admin-session when it came from a trusted source, the administrators) or sent the web exploit (web-exploit) just before; " +
+        "unlinked ones are the host's alone and worth a look. maintenance=true: an account, sudoers or persistence alert raised while the toolkit's " +
+        "own installer ran: shown, not an intrusion. " +
         "Empty if Falco is not installed (install.sh --with falco)." + UntrustedHelp)]
     public async Task<HostActivityResult> HostActivity(
         [Description(PeriodHelp)] int? hours = null,

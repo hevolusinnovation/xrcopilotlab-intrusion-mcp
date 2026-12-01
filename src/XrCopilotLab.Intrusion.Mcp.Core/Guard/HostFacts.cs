@@ -11,7 +11,8 @@ namespace XrCopilotLab.Intrusion.Mcp.Core.Guard;
 /// part read with privileges, by another program: accounts, SSH keys, what starts by itself and what runs from odd
 /// places, with the baseline to compare them to, and how the host is kept (updates, firewall rules, certificates,
 /// containers), when <c>install.sh --with audit</c> set it up. <c>Container</c>: the toolkit runs in a container (the
-/// Docker install), where an audit would read the container, not the host.
+/// Docker install), where an audit would read the container, not the host. <c>Managed</c>: the files the toolkit's
+/// installer wrote, with their hashes (<see cref="ManagedFiles"/>), so its own units are not news in the audit.
 /// </summary>
 public sealed record HostFacts(
     DateTimeOffset Time,
@@ -22,7 +23,8 @@ public sealed record HostFacts(
     VpnFacts? Vpn = null,
     LabFacts? Lab = null,
     AuditState? Audit = null,
-    bool Container = false);
+    bool Container = false,
+    ManagedFiles? Managed = null);
 
 /// <summary>
 /// One guardian: <c>fail2ban</c>, <c>crowdsec</c>, <c>suricata</c>, <c>falco</c>, <c>modsecurity</c>, <c>ufw</c>, the

@@ -97,9 +97,12 @@ $allow    deny all;
     location = /brand { proxy_pass http://127.0.0.1:8470; }
     location /vendor/ { proxy_pass http://127.0.0.1:8470; }
     # Public, read only: what the Mappa tab shows (the attacks received, who is banned, the server's place on the map).
+    # X-Xrc-Public-View: the summary blanks address, account and command of the Falco alerts of an administrator's session
+    # or of the toolkit's install. The administrators' activity is never in it (/api/admin-activity, below, with the password).
     location ~ ^/api/(summary|banned|site)\$ {
         limit_except GET { deny all; }
         include $DASHBOARD_DIR/key.conf;
+        proxy_set_header X-Xrc-Public-View 1;
         proxy_pass http://127.0.0.1:8470;
     }
     # Everything else the page reads (the SOC advice, the guardians, the posture, the VPN): user and password. GET only,

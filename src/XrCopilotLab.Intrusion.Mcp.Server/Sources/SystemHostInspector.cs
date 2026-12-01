@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using XrCopilotLab.Intrusion.Mcp.Core.Audit;
 using XrCopilotLab.Intrusion.Mcp.Core.Guard;
+using XrCopilotLab.Intrusion.Mcp.Core.Sources;
 
 namespace XrCopilotLab.Intrusion.Mcp.Server.Sources;
 
@@ -10,9 +11,11 @@ namespace XrCopilotLab.Intrusion.Mcp.Server.Sources;
 /// Reads the host's protection without privileges and without changing anything: package versions from dpkg, service
 /// states from systemd (over D-Bus, as any user may), the configuration files that are world-readable, the listening
 /// sockets from <c>/proc/net</c>, and whether the toolkit can open each log. What needs root (accounts, SSH keys, jobs,
-/// processes) it does not read: it takes the file the audit wrote. Kept for 30 seconds: the page asks often.
+/// processes) it does not read: it takes the file the audit wrote, and the toolkit's own manifest of the files its
+/// installer wrote. Kept for 30 seconds: the page asks often.
 /// </summary>
-public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions connection, ILogger<SystemHostInspector> logger) : IHostInspector
+public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions connection, ILogger<SystemHostInspector> logger,
+    IToolkitRecords? records = null) : IHostInspector
 {
     private static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(30);
     private readonly Lock _lock = new();
@@ -72,7 +75,8 @@ public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions c
         var wireguard = Guardian("wireguard", managed ? V("wireguard-tools") : null, Running(managed && V("wireguard-tools") is not null, VpnUnit), null, managed,
             [logs.VpnStateFile], note: vpn is null ? null : VpnNote(vpn, now));
         guardians.Add(wireguard);
-        return new HostFacts(now, guardians, Listening(), Ssh(), TunnelUrl(), vpn, Lab(), Audit(), File.Exists("/.dockerenv") || File.Exists("/run/.containerenv"));
+        return new HostFacts(now, guardians, Listening(), Ssh(), TunnelUrl(), vpn, Lab(), Audit(), File.Exists("/.dockerenv") || File.Exists("/run/.containerenv"),
+            records?.Managed());
     }
 
     private GuardianFacts Guardian(string name, string? version, bool? running, string? mode, bool managed, List<string> patterns,

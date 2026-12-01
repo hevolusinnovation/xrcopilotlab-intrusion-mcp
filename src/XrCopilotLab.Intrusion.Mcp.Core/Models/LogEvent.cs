@@ -85,7 +85,7 @@ public enum LogOrigin
 /// rule in <see cref="Rule"/>, its tags in <see cref="Detail"/>, the file in <see cref="Path"/>, the process in
 /// <see cref="Command"/> and <see cref="Parent"/>, the account in <see cref="User"/> (<see cref="LoginUser"/> when it is
 /// the one that logged in, not just the process owner), and how it was tied
-/// to an address in <see cref="LinkedBy"/> (<c>ssh-session</c>, <c>web-exploit</c>). A ModSecurity alert carries the
+/// to an address in <see cref="LinkedBy"/> (<c>ssh-session</c>, <c>admin-session</c> for a trusted source's session, <c>web-exploit</c>). A ModSecurity alert carries the
 /// request in <see cref="Method"/>, <see cref="Path"/> and <see cref="Status"/>, the first CRS rule in <see cref="Rule"/>
 /// and <see cref="SignatureId"/>, its attack families in <see cref="Detail"/> and the anomaly score in <see cref="Score"/>.
 /// <see cref="User"/>, <see cref="Path"/>, <see cref="Command"/> and <see cref="Parent"/> are the attacker's text, cleaned by
@@ -124,4 +124,8 @@ public sealed record LogEvent(
 
     /// <summary>The host whose log the line comes from: a collector holds the events of several hosts.</summary>
     public string? Host { get; init; }
+
+    /// <summary>A Falco alert of the kind the toolkit's own install causes (an account, the sudoers rule, a unit),
+    /// raised while the installer ran (<see cref="Analysis.MaintenanceWindows"/>): shown, labelled, never an incident.</summary>
+    public bool Maintenance { get; init; }
 }

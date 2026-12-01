@@ -9,6 +9,85 @@ SERVICE_DROPIN_DIR=/etc/systemd/system/xrcopilotlab-intrusion-mcp.service.d
 
 installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
 
+# ---- What the toolkit writes on the host, recorded for the toolkit itself ----
+# The audit reads every unit, drop-in and link under /etc/systemd/system as "something that starts by itself": the
+# toolkit's own would be "new" or "changed" after every install. So each file written here is recorded with the hash the
+# audit computes (SHA-256 of the content; of "-> <target>" for a link), and the toolkit recognises it by path AND hash,
+# never by name. Kept in a directory of root's, not in the service's StateDirectory (/var/lib/xrcopilotlab-intrusion-mcp),
+# which the service owns and could rewrite: the service reads these files and cannot change them.
+TOOLKIT_STATE_DIR=/var/lib/xrcopilotlab-toolkit
+MANAGED_FILE=$TOOLKIT_STATE_DIR/managed.tsv
+MAINTENANCE_LOG=$TOOLKIT_STATE_DIR/maintenance.log
+
+toolkit_state_dir() { install -d -m 0755 -o root -g root "$TOOLKIT_STATE_DIR"; }
+
+# The hash the audit gives the file (AuditCollector): of the content, or of "-> <absolute target>" for a link.
+managed_hash() {
+  local path="$1" target
+  if [[ -L "$path" ]]; then
+    target="$(readlink -- "$path")" || return 1
+    [[ "$target" == /* ]] || target="$(realpath -m -s -- "$(dirname -- "$path")/$target")"
+    printf -- '-> %s' "$target" | sha256sum | cut -d' ' -f1
+  elif [[ -f "$path" ]]; then
+    sha256sum -- "$path" | cut -d' ' -f1
+  fi
+}
+
+# managed_record <path>...: records (or replaces) each path with its hash, atomically; a path that no longer exists is
+# dropped. Root-owned, 0644: readable by the toolkit's service, writable by root only.
+managed_record() {
+  local now tmp drop p h paths=()
+  # Absolute paths only, and never one with a tab or a newline: the manifest is one line per path, tab-separated.
+  for p in "$@"; do
+    if [[ "$p" == /* && "$p" != *$'\t'* && "$p" != *$'\n'* ]]; then paths+=("$p"); else echo "managed_record: path refused: ${p@Q}" >&2; fi
+  done
+  [[ ${#paths[@]} -gt 0 ]] || return 0
+  toolkit_state_dir
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  tmp="$(mktemp "$TOOLKIT_STATE_DIR/.managed.XXXXXX")"
+  drop="$(mktemp "$TOOLKIT_STATE_DIR/.drop.XXXXXX")"
+  printf '%s\n' "${paths[@]}" > "$drop"
+  {
+    if [[ -f "$MANAGED_FILE" ]]; then awk -F'\t' 'NR == FNR { drop[$0] = 1; next } !($1 in drop)' "$drop" "$MANAGED_FILE"; fi
+    for p in "${paths[@]}"; do
+      h="$(managed_hash "$p" || true)"
+      if [[ -n "$h" ]]; then printf '%s\t%s\t%s\n' "$p" "$h" "$now"; fi
+    done
+  } > "$tmp"
+  rm -f "$drop"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$MANAGED_FILE"
+}
+
+# The links systemctl enable made (…/*.wants/<unit>) to a unit recorded above: recorded too. Only links whose target is
+# a recorded file: a link of another name to someone else's unit is not the toolkit's.
+managed_record_links() {
+  [[ -f "$MANAGED_FILE" ]] || return 0
+  local link target links=()
+  for link in /etc/systemd/system/*.wants/* /etc/systemd/system/*.requires/*; do
+    [[ -L "$link" ]] || continue
+    target="$(readlink -- "$link")" || continue
+    [[ "$target" == /* ]] || target="$(realpath -m -s -- "$(dirname -- "$link")/$target")"
+    if awk -F'\t' -v t="$target" '$1 == t { found = 1 } END { exit !found }' "$MANAGED_FILE"; then links+=("$link"); fi
+  done
+  managed_record "${links[@]}"
+}
+
+# maintenance_mark start|end <version>: when the installer ran. Falco's alerts on accounts, sudoers and units in that
+# window (two minutes either side) are the toolkit's maintenance; a start with no end counts for an hour at most.
+maintenance_mark() {
+  toolkit_state_dir
+  local version="${2:-unknown}" tmp
+  version="${version//[^A-Za-z0-9._+-]/_}"
+  [[ -f "$MAINTENANCE_LOG" ]] || install -m 0644 -o root -g root /dev/null "$MAINTENANCE_LOG"
+  printf '%s %s %s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$version" >> "$MAINTENANCE_LOG"
+  # A year of installs is a few hundred lines: keep the last 500.
+  if [[ $(wc -l < "$MAINTENANCE_LOG") -gt 1000 ]]; then
+    tmp="$(mktemp "$TOOLKIT_STATE_DIR/.maintenance.XXXXXX")"
+    tail -n 500 "$MAINTENANCE_LOG" > "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$MAINTENANCE_LOG"
+  fi
+}
+
 apt_install() {
   apt-get update -qq
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$@"
@@ -86,6 +165,7 @@ guardian_suricata() {
     install -d -m 0755 "$SERVICE_DROPIN_DIR"
     printf '# Written by install.sh --with suricata: read /var/log/suricata.\n[Service]\nSupplementaryGroups=suricata\n' \
       > "$SERVICE_DROPIN_DIR/suricata.conf"
+    managed_record "$SERVICE_DROPIN_DIR/suricata.conf"
   fi
 }
 
@@ -177,6 +257,7 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 UNIT
+  managed_record /etc/systemd/system/xrcopilotlab-suricata-update.service /etc/systemd/system/xrcopilotlab-suricata-update.timer
   # The package rotates nothing: one week of alerts, compressed; Suricata reopens its files on HUP.
   cat > /etc/logrotate.d/xrcopilotlab-suricata <<'ROTATE'
 /var/log/suricata/*.json /var/log/suricata/*.log {
@@ -467,6 +548,7 @@ guardian_wireguard() {
     > /etc/sudoers.d/xrcopilotlab-vpn.tmp
   if visudo -cqf /etc/sudoers.d/xrcopilotlab-vpn.tmp; then
     chmod 0440 /etc/sudoers.d/xrcopilotlab-vpn.tmp && mv -f /etc/sudoers.d/xrcopilotlab-vpn.tmp /etc/sudoers.d/xrcopilotlab-vpn
+    managed_record /etc/sudoers.d/xrcopilotlab-vpn
   else
     rm -f /etc/sudoers.d/xrcopilotlab-vpn.tmp; echo "wireguard: the sudo rule does not validate: only root can run xrc-vpn" >&2
   fi
@@ -506,6 +588,8 @@ AccuracySec=5s
 [Install]
 WantedBy=timers.target
 UNIT
+  managed_record /etc/systemd/system/xrcopilotlab-vpn-init.service "/etc/systemd/system/wg-quick@$VPN_IFACE.service.d/xrcopilotlab.conf" \
+    /etc/systemd/system/xrcopilotlab-vpn-state.service /etc/systemd/system/xrcopilotlab-vpn-state.timer
   # Enabled now, so an image built with --no-start makes its key and comes up at its first start.
   systemctl enable xrcopilotlab-vpn-init.service "wg-quick@$VPN_IFACE" xrcopilotlab-vpn-state.timer >/dev/null 2>&1 || true
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "^Status: active"; then
@@ -554,7 +638,7 @@ guardian_egressfilter() {
   command -v ss >/dev/null || apt_install iproute2
   install -m 0755 "$HERE/xrc-egress" /usr/local/sbin/xrc-egress
   # The approved fixes write the mode files from a sandbox: an xrc-remediate older than this filter cannot (read-only
-  # /etc/xrcopilotlab-egress, seen on sentinel). Update it with the same package, it changes nothing else.
+  # /etc/xrcopilotlab-egress, seen on a real 2-vCPU VPS). Update it with the same package, it changes nothing else.
   if [[ -x /usr/local/sbin/xrc-remediate ]] && ! grep -q -- '-/etc/xrcopilotlab-egress' /usr/local/sbin/xrc-remediate \
      && [[ " ${WITH[*]:-} " != *" remediation "* ]]; then
     echo "egressfilter: xrc-remediate is older than the filter and could not switch blocking on: updating it (--with remediation)"
@@ -695,6 +779,9 @@ UNIT
   install -d -m 0755 "/etc/systemd/system/wg-quick@$VPN_IFACE.service.d"
   printf '# Written by install.sh --with egressfilter: the IP sets exist before xrc-vpn firewall up points at them.\n[Unit]\nWants=xrcopilotlab-egress-sets.service\nAfter=xrcopilotlab-egress-sets.service\n' \
     > "/etc/systemd/system/wg-quick@$VPN_IFACE.service.d/xrcopilotlab-egress.conf"
+  managed_record /etc/systemd/system/xrcopilotlab-egress-sets.service /etc/systemd/system/xrcopilotlab-egress-apply.service \
+    /etc/systemd/system/xrcopilotlab-egress-update.service /etc/systemd/system/xrcopilotlab-egress-update.timer \
+    "/etc/systemd/system/wg-quick@$VPN_IFACE.service.d/xrcopilotlab-egress.conf"
   systemctl enable unbound xrcopilotlab-egress-sets.service xrcopilotlab-egress-update.timer >/dev/null 2>&1 || true
   echo "egressfilter: installed, observing. The lists, the block page and the VPN's DNS are set up at the start; blocking: xrc-remediate"
 }
@@ -744,6 +831,7 @@ AccuracySec=30s
 [Install]
 WantedBy=timers.target
 UNIT
+  managed_record /etc/systemd/system/xrcopilotlab-audit.service /etc/systemd/system/xrcopilotlab-audit.timer
   systemctl enable xrcopilotlab-audit.timer >/dev/null 2>&1 || true
   echo "audit: installed. The first run takes the baseline (the host as it is now); later changes are shown until you accept them: xrc-audit status, xrc-audit accept"
 }
@@ -785,6 +873,7 @@ Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 [Install]
 WantedBy=multi-user.target
 UNIT
+  managed_record "$REMEDIATION_BOOT"
   systemctl enable xrcopilotlab-remediation-boot.service >/dev/null 2>&1 || true
   echo "remediation: installed. Proposed fixes wait for you: xrc-remediate status, then xrc-remediate approve <id> or reject <id>"
 }

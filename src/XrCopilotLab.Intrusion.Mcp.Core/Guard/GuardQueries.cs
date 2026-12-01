@@ -26,6 +26,13 @@ public sealed class SiteOptions
 
     /// <summary>An image file shown as the page's logo (<c>Site:LogoFile</c>: svg, png, webp or jpg); null = the product's own.</summary>
     public string? LogoFile { get; set; }
+
+    /// <summary>
+    /// The addresses and networks (IPv4/IPv6, CIDR) the administrators work from (<c>Site:TrustedSources</c>, from
+    /// <c>TRUSTED_SOURCES</c> at install): the office's public IP, the administrators' VPN. Never attackers, never on
+    /// the map; their activity is listed apart (<see cref="Analysis.TrustedNetworks"/>). Empty = none.
+    /// </summary>
+    public List<string> TrustedSources { get; set; } = [];
 }
 
 /// <summary>Where the server is on the page's map, from its public IP. All fields may be null until it is resolved.</summary>
@@ -203,7 +210,8 @@ public sealed class GuardQueries(IHostInspector inspector, IntrusionQueries intr
         var accounts = old.Accounts.GroupBy(a => a.Name, StringComparer.Ordinal).ToDictionary(x => x.Key, x => x.First(), StringComparer.Ordinal);
         var keys = old.Keys.Select(k => (k.User, k.Fingerprint)).ToHashSet();
         var hashes = old.Persistence.GroupBy(p => p.Path, StringComparer.Ordinal).ToDictionary(x => x.Key, x => x.First().Hash, StringComparer.Ordinal);
-        var changes = AuditChecks.Evaluate(audit, now);
+        var managed = facts.Managed ?? ManagedFiles.None;
+        var changes = AuditChecks.Evaluate(audit, now, null, managed);
         var listening = facts.Listening;
         var kept = cur.Hardening is { } hardening ? HardeningChecks.Evaluate(hardening, now, listening.Count > 0 ? listening : null) : [];
         IReadOnlyList<PostureFinding> findings = [.. changes, .. kept];
@@ -216,7 +224,8 @@ public sealed class GuardQueries(IHostInspector inspector, IntrusionQueries intr
             cur.Keys.Select(k => new AuditKeyStatus(k.User, k.Fingerprint, k.Type, k.Comment, k.File, k.Modified, keys.Contains((k.User, k.Fingerprint)) ? null : "new"))
                 .OrderByDescending(k => k.Change is not null).ThenBy(k => k.User, StringComparer.Ordinal).ToList(),
             cur.Persistence.Select(p => new AuditPersistenceStatus(p.Kind, p.Path, p.Modified, p.Packaged, p.Altered,
-                    !hashes.TryGetValue(p.Path, out var hash) ? "new" : hash != p.Hash ? "changed" : null))
+                    // The toolkit's own file, as its installer wrote it, is as expected.
+                    managed.Matches(p) ? null : !hashes.TryGetValue(p.Path, out var hash) ? "new" : hash != p.Hash ? "changed" : null))
                 // A package's own file, as the package installed it, is the distribution's business: upgrades add and change them.
                 .Where(p => !p.Packaged || p.Altered)
                 .OrderByDescending(p => p.Change is not null).ThenBy(p => p.Path, StringComparer.Ordinal).ToList(),

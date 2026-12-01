@@ -302,7 +302,7 @@ probe_dns() {
   local mode="$1" got control
   vpn_up || { PROBE_DNS=skipped; DETAIL_DNS="VPN non attiva: prova rimandata"; return 0; }
   # After the reload Unbound keeps answering with the old configuration until the zone is loaded again: about 12 s for
-  # 167 000 domains on a 2-vCPU VPS (seen on sentinel). Up to 90 s before calling it a failure.
+  # 167 000 domains on a 2-vCPU VPS (seen on a real 2-vCPU VPS). Up to 90 s before calling it a failure.
   local deadline=$((SECONDS + 90))
   while (( SECONDS < deadline )); do
     got="$(dig_a "$TEST_DOMAIN")"; control="$(dig_a "$CONTROL_DOMAIN")"
