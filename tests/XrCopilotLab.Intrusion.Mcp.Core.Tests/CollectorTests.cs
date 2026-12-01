@@ -29,7 +29,7 @@ public class CollectorTests : IDisposable
     [Fact]
     public void Every_log_the_host_reads_has_a_name_the_collector_knows()
     {
-        Assert.Equal(8, LogNames.All.Count);
+        Assert.Equal(9, LogNames.All.Count);
         Assert.True(LogLines.TryParse(LogNames.Fail2ban, Ban, TimeZoneInfo.Utc, Now, out var e));
         Assert.Equal(LogEventKind.Ban, e!.Kind);
         Assert.False(LogLines.TryParse("syslog", Ban, TimeZoneInfo.Utc, Now, out _));

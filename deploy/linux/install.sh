@@ -14,10 +14,12 @@
 #                store (or replace) a second key, with the propose role: it may read and propose fixes, never decide
 #                them (for Claude Desktop through mcp-remote). Asked on the terminal, or read from
 #                INTRUSION_MCP_PROPOSE_KEY (which alone is enough, without the option); only its SHA-256 is stored
-#   --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,audit,remediation
+#   --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,egressfilter,audit,remediation
 #                also install and configure these security packages (guardians.sh), idempotently, in detection mode;
 #                wireguard is the customer's VPN (VPN_ENDPOINT, VPN_SUBNET, VPN_PORT, VPN_LAN, VPN_DNS: see guardians.sh),
-#                whose users the customer adds with xrc-vpn; audit is the toolkit's own look at the host itself, as
+#                whose users the customer adds with xrc-vpn; egressfilter filters what goes out through that VPN
+#                (needs wireguard with VPN_EGRESS=on): a resolver with a threat list, malicious networks in the
+#                firewall, a block page, observing until a person approves blocking with xrc-remediate: xrc-egress; audit is the toolkit's own look at the host itself, as
 #                root and read-only (accounts, SSH keys, what starts by itself), against a baseline: xrc-audit;
 #                remediation is xrc-remediate, with which a person on the host approves (or rejects) the fixes agents
 #                and SOC analysts propose: only catalogue fixes, applied by fixed code, nothing applies a fix by itself
@@ -70,6 +72,11 @@ OLD_VERSION="$(cat "$APP_DIR/VERSION" 2>/dev/null || true)"
 for g in "${WITH[@]}"; do
   [[ " $GUARDIANS_SUPPORTED " == *" $g "* ]] || { echo "--with: unknown package '$g' (supported: $GUARDIANS_SUPPORTED)" >&2; exit 2; }
 done
+# The egress filter builds on the VPN: always after wireguard, whatever the order given.
+if [[ " ${WITH[*]} " == *" egressfilter "* ]]; then
+  rest=(); for g in "${WITH[@]}"; do [[ "$g" == egressfilter ]] || rest+=("$g"); done
+  WITH=("${rest[@]}" egressfilter)
+fi
 
 # A package for the wrong processor would replace a working install with one that cannot start: refuse it first.
 PKG_RID="$(cat "$HERE/RID" 2>/dev/null || true)"

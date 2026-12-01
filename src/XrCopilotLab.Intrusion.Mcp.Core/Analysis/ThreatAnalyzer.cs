@@ -85,8 +85,9 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo)
         var authAvailable = period.Any(e => e.Origin == LogOrigin.Auth);
 
         var reports = new List<IpReport>();
-        // A host alert not tied to any address is the host's: it is in HostAlerts, not in an attacker's row.
-        foreach (var byIp in period.Where(e => e.HasAddress).GroupBy(e => e.SourceIp))
+        // A host alert not tied to any address is the host's: it is in HostAlerts, not in an attacker's row. An egress
+        // block carries the address of our own device, never an attacker's: it is not a row either.
+        foreach (var byIp in period.Where(e => e.HasAddress && e.Kind != LogEventKind.EgressBlock).GroupBy(e => e.SourceIp))
         {
             var ip = byIp.Key;
             var events = byIp.ToList();

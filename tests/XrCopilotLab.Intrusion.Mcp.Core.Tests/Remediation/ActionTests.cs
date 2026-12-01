@@ -311,7 +311,8 @@ public class ActionTests
         SshHost();
         _h.Files[NginxConf] = "http {\n}\n";
         _h.Files[RootDropIn] = "PermitRootLogin no\n";
-        foreach (var action in RemediationActions.All.Values)
+        // The egress actions are the exception, covered in EgressActionTests: with no copy they still put "observe" back.
+        foreach (var action in RemediationActions.All.Values.Where(a => !a.Id.StartsWith("egress-", StringComparison.Ordinal)))
         {
             var r = action.Rollback(_h, Backup);
             Assert.True(r.Ok, action.Id);
@@ -839,11 +840,11 @@ public class ActionTests
     // ---- registry ----
 
     [Fact]
-    public void All_has_five_actions_matching_catalogue()
+    public void All_has_seven_actions_matching_catalogue()
     {
         var executable = FixCatalog.All.Where(a => !a.ManualOnly).Select(a => a.Id).Order(StringComparer.Ordinal).ToList();
 
-        Assert.Equal(5, RemediationActions.All.Count);
+        Assert.Equal(7, RemediationActions.All.Count);
         Assert.Equal(executable, RemediationActions.All.Keys.Order(StringComparer.Ordinal).ToList());
         Assert.All(RemediationActions.All, kv => Assert.Equal(kv.Key, kv.Value.Id));
         Assert.False(RemediationActions.All.ContainsKey("install-fail2ban"));

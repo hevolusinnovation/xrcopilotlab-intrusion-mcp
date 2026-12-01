@@ -1,0 +1,774 @@
+#!/usr/bin/env bash
+# xrc-egress: the egress filter for what goes out through the VPN, installed by install.sh --with egressfilter. A
+# resolver on the VPN's address (Unbound, threat list as an RPZ zone, Quad9 over TLS) and two IP sets of malicious
+# networks in the VPN's firewall chain. It starts observing: what would be blocked is only logged.
+#
+#   xrc-egress status                  modes, how many entries are loaded, the last update, the last live test
+#   xrc-egress update                  download the lists now and load them (a daily timer does it by itself); a list
+#                                      that fails a check is not loaded: the previous one stays
+#   xrc-egress allow <domain|network>  never block this domain (and its subdomains) or this network
+#   xrc-egress unallow <domain|network>
+#   xrc-egress test <domain>           is this domain (or a parent) in the loaded list, and what happens to it
+#   xrc-egress setup | apply | sets | firewall-hook
+#                                      used by install.sh, systemd and xrc-vpn
+#
+# Observing or blocking is NOT changed here: only xrc-remediate does it (approve egress-dns-blocking or
+# egress-ip-blocking), with a live test and a rollback. This command only reads the mode files.
+# Run as root.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+umask 022
+
+if [[ $EUID -ne 0 ]]; then exec sudo -- "$0" "$@"; fi
+
+CONF_DIR=/etc/xrcopilotlab-egress
+STATE_DIR=/var/lib/xrcopilotlab-egress
+RAW_DIR=$STATE_DIR/raw
+ALLOW=$CONF_DIR/allow.list
+EGRESS_ENV=$CONF_DIR/egress.env
+STATE_JSON=$STATE_DIR/state.json
+LAST_UPDATE=$STATE_DIR/last-update
+VPN_SETTINGS=/etc/xrcopilotlab-vpn/vpn.env
+IFACE=wgxrc
+FWD_CHAIN=XRCVPN-FWD
+CHAIN=XRCEGRESS
+IN_CHAIN=XRCEGRESS-IN
+SET4=xrc-egress-bad4
+SET6=xrc-egress-bad6
+TEST_DOMAIN=xrc-egress-test.invalid
+TEST_IP=192.0.2.1
+CONTROL_DOMAIN=quad9.net
+BIN=/opt/xrcopilotlab-intrusion-mcp/XrCopilotLab.Intrusion.Mcp.Server
+UNBOUND_CONF=/etc/unbound/unbound.conf.d/xrcopilotlab-egress.conf
+# The zone Unbound loads is a copy under its own directory: Ubuntu's AppArmor profile for Unbound allows
+# /var/lib/unbound and /etc/unbound, not this package's state directory.
+UNBOUND_ZONE=/var/lib/unbound/xrc-threats.rpz
+WWW_DIR=/var/www/xrcopilotlab-egress
+NGINX_TLS_DIR=/etc/nginx/xrcopilotlab-egress
+NGINX_SITE=xrcopilotlab-egress-block
+SITE_ENV=/etc/xrcopilotlab-intrusion-mcp/site.env
+LOGO_DIR=/etc/xrcopilotlab-intrusion-mcp
+LOCK=/run/xrc-egress.lock
+PAGE_OFF=$STATE_DIR/page-off
+# tif.mini: about 170 000 domains. tif.medium (about 400 000) made Unbound use 1.4 GB on a 4 GB VPS; set
+# EGRESS_DOMAINS_URL in /etc/xrcopilotlab-egress/egress.env to use it on a bigger server.
+DEFAULT_DOMAINS_URL=https://raw.githubusercontent.com/hagezi/dns-blocklists/main/rpz/tif.mini.txt
+DROP4_URL=https://www.spamhaus.org/drop/drop_v4.json
+DROP6_URL=https://www.spamhaus.org/drop/drop_v6.json
+FEODO_URL=https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt
+
+die() { echo "xrc-egress: $*" >&2; exit 1; }
+warn() { echo "xrc-egress: $*" >&2; }
+lock() { exec 9>"$LOCK"; flock -w 600 9 || die "another xrc-egress is still running"; }
+# Temporary folders under the state directory, removed whatever way the command ends.
+TEMPS=()
+cleanup() { local d; for d in "${TEMPS[@]}"; do [[ -n "$d" ]] && rm -rf "$d"; done; return 0; }
+trap cleanup EXIT
+
+# ---- The VPN's addresses: the resolver and the block page answer there only, never on the internet ----
+WG_SUBNET=10.88.0.0/24 WG_SUBNET6="" WG_DNS=""
+load_vpn() {
+  [[ -f "$VPN_SETTINGS" ]] || die "$VPN_SETTINGS not found: the VPN (install.sh --with wireguard) comes first"
+  local k v
+  while IFS='=' read -r k v; do
+    case "$k" in WG_SUBNET|WG_SUBNET6|WG_DNS) printf -v "$k" '%s' "$v" ;; esac
+  done < "$VPN_SETTINGS"
+  [[ "$WG_SUBNET" =~ ^([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\.0/24$ ]] || die "WG_SUBNET in $VPN_SETTINGS is not a /24: $WG_SUBNET"
+  BLOCK4="${BASH_REMATCH[1]}.1"
+  BLOCK6=""
+  if [[ -n "$WG_SUBNET6" && "$WG_SUBNET6" != off ]]; then
+    [[ "$WG_SUBNET6" =~ ^([0-9a-f:]+::)/64$ ]] || die "WG_SUBNET6 in $VPN_SETTINGS is not a /64: $WG_SUBNET6"
+    BLOCK6="${BASH_REMATCH[1]}1"
+  fi
+}
+
+# The mode of one half (dns or ip), read only: anything but exactly "block" is observation, the safe side.
+read_mode() {
+  local m=""
+  [[ -f "$CONF_DIR/$1-mode" ]] && m="$(head -n 1 "$CONF_DIR/$1-mode" | tr -d '[:space:]')"
+  if [[ "$m" == block ]]; then echo block; else echo observe; fi
+}
+
+# A plain ASCII domain, as the list generator accepts it (EgressLists.NormalizeDomain); printed lowercased.
+normalize_domain() {
+  local d="${1,,}"
+  d="${d%.}"
+  [[ ${#d} -le 253 && "$d" =~ ^[a-z0-9_]([a-z0-9_-]{0,62}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,62}[a-z0-9_])?)+$ ]] || return 1
+  echo "$d"
+}
+valid_net() {
+  if [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})(/([0-9]{1,2}))?$ ]]; then
+    local i; for i in 1 2 3 4; do (( 10#${BASH_REMATCH[i]} <= 255 )) || return 1; done
+    [[ -z "${BASH_REMATCH[6]}" ]] || (( 10#${BASH_REMATCH[6]} <= 32 ))
+    return
+  fi
+  [[ "$1" =~ ^([0-9a-f:]+)(/([0-9]{1,3}))?$ && "${BASH_REMATCH[1]}" == *:*:* && ${#BASH_REMATCH[1]} -le 39 ]] || return 1
+  [[ -z "${BASH_REMATCH[3]}" ]] || (( 10#${BASH_REMATCH[3]} <= 128 ))
+}
+
+# ---- IP sets: created empty if missing, filled from the last generated lists (ipset swap: never half loaded) ----
+# A set made with other parameters (an older install, by hand) is made again if nothing uses it; if a firewall rule
+# uses it, it is left and said: the next swap into it would fail.
+ensure_set() {
+  local name="$1" family="$2" refs
+  ipset create "$name" hash:net family "$family" maxelem 262144 -exist 2>/dev/null && return 0
+  refs="$(ipset list -t "$name" 2>/dev/null | awk -F': ' '/^References/ {print $2}')"
+  if [[ "$refs" == 0 ]]; then
+    ipset destroy "$name" && ipset create "$name" hash:net family "$family" maxelem 262144 && { warn "$name had other parameters: made again"; return 0; }
+  fi
+  warn "$name exists with other parameters than hash:net family $family and is in use (references: ${refs:-?}): not changed. Remove the rule that uses it, then xrc-egress apply"
+  return 1
+}
+ensure_sets() {
+  local rc=0
+  ensure_set "$SET4" inet || rc=1
+  ensure_set "$SET6" inet6 || rc=1
+  ipset add "$SET4" "$TEST_IP" -exist 2>/dev/null || rc=1
+  return $rc
+}
+load_sets() {
+  local set file rc=0
+  ensure_sets || rc=1
+  for set in "$SET4" "$SET6"; do
+    file="$STATE_DIR/bad${set: -1}.ipset"
+    [[ -s "$file" ]] || continue
+    # Only the commands the generator writes, for the one set it fills: anything else and the file is not loaded.
+    if grep -qvE "^(create|flush|add) $set-new( |\$)" "$file"; then warn "$file holds unexpected lines: not loaded"; rc=1; continue; fi
+    ipset destroy "$set-new" 2>/dev/null || true
+    if ipset restore < "$file" && ipset swap "$set-new" "$set"; then
+      ipset destroy "$set-new"
+    else
+      ipset destroy "$set-new" 2>/dev/null || true; warn "$file could not be loaded: the previous set stays"; rc=1
+    fi
+  done
+  ipset add "$SET4" "$TEST_IP" -exist 2>/dev/null || rc=1
+  return $rc
+}
+set_count() { { ipset list -t "$1" 2>/dev/null || true; } | awk -F': ' '/^Number of entries/ {n = $2} END {print n + 0}'; }
+
+# ---- The firewall: XRCVPN-FWD (xrc-vpn's chain) sends what goes to a listed network to XRCEGRESS, which logs it and
+# then lets it go (observe) or rejects it (block). Fast and offline: xrc-vpn calls it every time the VPN comes up. ----
+ipt() { if [[ "$1" == 6 ]]; then shift; ip6tables -w "$@"; else shift; iptables -w "$@"; fi; }
+fwd_chain_exists() {
+  [[ "$1" == 4 ]] || command -v ip6tables >/dev/null || return 1
+  ipt "$1" -n -L "$FWD_CHAIN" >/dev/null 2>&1
+}
+build_chain() {
+  local v="$1" mode="$2" restore=iptables-restore prefix
+  [[ "$v" == 6 ]] && restore=ip6tables-restore
+  if [[ "$mode" == block ]]; then prefix="XRC-EGRESS block "; else prefix="XRC-EGRESS observe "; fi
+  # One transaction: declaring the chain empties it and the new rules replace the old ones at the commit.
+  {
+    echo "*filter"
+    echo ":$CHAIN - [0:0]"
+    echo "-A $CHAIN -m limit --limit 10/min --limit-burst 10 -j LOG --log-prefix \"$prefix\" --log-level 4"
+    if [[ "$mode" == block ]]; then
+      echo "-A $CHAIN -p tcp -j REJECT --reject-with tcp-reset"
+      echo "-A $CHAIN -j REJECT"
+    else
+      echo "-A $CHAIN -j RETURN"
+    fi
+    echo "COMMIT"
+  } | "$restore" -w --noflush
+}
+# The resolver and the block page answer the VPN only: whatever reaches the VPN's address from another interface
+# (internet, docker) is dropped, first in INPUT whatever UFW does. The VPN (wgxrc, routers' networks included) and the
+# host itself (lo: the live test) pass. Unbound's access-control stays as a second fence.
+build_input_guard() {
+  local v="$1" addr="$2" restore=iptables-restore
+  [[ "$v" == 6 ]] && restore=ip6tables-restore
+  {
+    echo "*filter"
+    echo ":$IN_CHAIN - [0:0]"
+    echo "-A $IN_CHAIN -i $IFACE -j RETURN"
+    echo "-A $IN_CHAIN -i lo -j RETURN"
+    echo "-A $IN_CHAIN -d $addr -p udp --dport 53 -j DROP"
+    echo "-A $IN_CHAIN -d $addr -p tcp -m multiport --dports 53,80,443 -j DROP"
+    echo "COMMIT"
+  } | "$restore" -w --noflush || return 1
+  ipt "$v" -C INPUT -j "$IN_CHAIN" 2>/dev/null || ipt "$v" -I INPUT 1 -j "$IN_CHAIN"
+}
+firewall_hook() {
+  local mode v set rc=0
+  load_vpn
+  ensure_sets || rc=1
+  build_input_guard 4 "$BLOCK4" || { warn "IPv4: the $IN_CHAIN guard could not be built"; rc=1; }
+  if [[ -n "$BLOCK6" ]] && command -v ip6tables >/dev/null; then
+    build_input_guard 6 "$BLOCK6" || { warn "IPv6: the $IN_CHAIN guard could not be built"; rc=1; }
+  fi
+  mode="$(read_mode ip)"
+  for v in 4 6; do
+    fwd_chain_exists "$v" || continue
+    set="$SET4"; [[ "$v" == 6 ]] && set="$SET6"
+    build_chain "$v" "$mode" || { warn "IPv$v: the $CHAIN chain could not be built"; rc=1; continue; }
+    # First in the chain: before any rule that lets the VPN's traffic out.
+    ipt "$v" -C "$FWD_CHAIN" -i "$IFACE" -m set --match-set "$set" dst -j "$CHAIN" 2>/dev/null \
+      || ipt "$v" -I "$FWD_CHAIN" 1 -i "$IFACE" -m set --match-set "$set" dst -j "$CHAIN" || rc=1
+  done
+  return $rc
+}
+
+# ---- Unbound: the whole file is written again at every apply, with or without the observe override ----
+write_unbound_conf() {
+  local mode="$1" tmp
+  tmp="$(mktemp "$(dirname "$UNBOUND_CONF")/.xrcopilotlab-egress.XXXXXX")"
+  {
+    echo "# Written by xrc-egress (xrcopilotlab-intrusion-mcp) at every apply: edit nothing here, it is replaced."
+    echo "# Resolver for the VPN only, threat list as the RPZ zone xrc-threats, Quad9 over TLS. No query log."
+    echo "server:"
+    echo "    interface: $BLOCK4"
+    [[ -n "$BLOCK6" ]] && echo "    interface: $BLOCK6"
+    echo "    # Up before WireGuard: binds the VPN's address before it exists."
+    echo "    ip-freebind: yes"
+    echo "    access-control: 0.0.0.0/0 refuse"
+    echo "    access-control: ::0/0 refuse"
+    echo "    access-control: 10.0.0.0/8 allow"
+    echo "    access-control: 172.16.0.0/12 allow"
+    echo "    access-control: 192.168.0.0/16 allow"
+    echo "    access-control: fd00::/8 allow"
+    echo "    access-control: $WG_SUBNET allow"
+    [[ -n "$BLOCK6" ]] && echo "    access-control: $WG_SUBNET6 allow"
+    echo "    log-queries: no"
+    echo "    log-replies: no"
+    echo "    use-syslog: yes"
+    echo "    verbosity: 0"
+    echo "    hide-identity: yes"
+    echo "    hide-version: yes"
+    echo "    module-config: \"respip validator iterator\""
+    echo "    # \"invalid.\" is one of Unbound's built-in local zones, answered before the RPZ: the test domain is let through."
+    echo "    local-zone: \"$TEST_DOMAIN.\" transparent"
+    echo "    tls-cert-bundle: /etc/ssl/certs/ca-certificates.crt"
+    echo
+    echo "rpz:"
+    echo "    name: xrc-threats"
+    echo "    zonefile: $UNBOUND_ZONE"
+    echo "    rpz-log: yes"
+    echo "    rpz-log-name: xrc-threats"
+    if [[ "$mode" == observe ]]; then
+      echo "    # Observe: what the list matches is logged, the answer is not changed."
+      echo "    rpz-action-override: disabled"
+    fi
+    echo
+    echo "forward-zone:"
+    echo "    name: \".\""
+    echo "    forward-tls-upstream: yes"
+    echo "    forward-addr: 9.9.9.9@853#dns.quad9.net"
+    echo "    forward-addr: 149.112.112.112@853#dns.quad9.net"
+  } > "$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$UNBOUND_CONF"
+}
+# The mode the Unbound configuration on disk applies (observe when there is none).
+conf_mode() {
+  if [[ -f "$UNBOUND_CONF" ]] && ! grep -q '^ *rpz-action-override: disabled' "$UNBOUND_CONF"; then echo block; else echo observe; fi
+}
+# The zone Unbound loads: the generated one, or only the test domain before the first download.
+# Ubuntu's stock root-auto-trust-anchor-file.conf points at /var/lib/unbound/root.key, which the package only creates
+# when unbound.service first starts (ExecStartPre). unbound-checkconf runs before that and refuses without it.
+ensure_trust_anchor() {
+  local key=/var/lib/unbound/root.key
+  [[ -s "$key" ]] && return 0
+  if [[ -x /usr/libexec/unbound-helper ]]; then /usr/libexec/unbound-helper root_trust_anchor_update >/dev/null 2>&1 || true; fi
+  # unbound-anchor exits 1 when it wrote a new key: not an error.
+  [[ -s "$key" ]] || { command -v unbound-anchor >/dev/null && unbound-anchor -a "$key" >/dev/null 2>&1 || true; }
+  [[ -s "$key" ]] && chown unbound:unbound "$key" 2>/dev/null || true
+  [[ -s "$key" ]] || warn "no DNSSEC root key at $key: Unbound may refuse to start (unbound-anchor -a $key)"
+}
+
+install_zone() {
+  local tmp owner=root
+  id -u unbound >/dev/null 2>&1 && owner=unbound
+  install -d -m 0755 -o "$owner" -g "$owner" "$(dirname "$UNBOUND_ZONE")"
+  tmp="$(mktemp "$UNBOUND_ZONE.XXXXXX")"
+  if [[ -s "$STATE_DIR/threats.rpz" ]]; then
+    cat "$STATE_DIR/threats.rpz" > "$tmp"
+  else
+    {
+      # shellcheck disable=SC2016 # the zone's own $TTL, not a shell variable
+      printf '$TTL 300\n@ IN SOA localhost. root.localhost. 1 3600 900 604800 300\n@ IN NS localhost.\n'
+      printf '%s A %s\n*.%s A %s\n' "$TEST_DOMAIN" "$BLOCK4" "$TEST_DOMAIN" "$BLOCK4"
+      if [[ -n "$BLOCK6" ]]; then printf '%s AAAA %s\n*.%s AAAA %s\n' "$TEST_DOMAIN" "$BLOCK6" "$TEST_DOMAIN" "$BLOCK6"; fi
+    } > "$tmp"
+  fi
+  chown "$owner:$owner" "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$UNBOUND_ZONE"
+}
+zone_count() { [[ -f "$UNBOUND_ZONE" ]] && awk '$2 == "A" && $1 !~ /^\*\./ {n++} END {print n + 0}' "$UNBOUND_ZONE" || echo 0; }
+
+# ---- The live test, through the VPN's address: only when the VPN is up (at boot it is not yet) ----
+vpn_up() { ip -4 addr show dev "$IFACE" 2>/dev/null | grep -qF "inet $BLOCK4/"; }
+dig_a() { dig +short +time=2 +tries=1 "@$BLOCK4" "$1" A 2>/dev/null | head -n 1 || true; }
+probe_dns() {
+  local mode="$1" i got control
+  vpn_up || { PROBE_DNS=skipped; DETAIL_DNS="VPN non attiva: prova rimandata"; return 0; }
+  # Unbound may take a few seconds to load a large zone after the reload.
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    got="$(dig_a "$TEST_DOMAIN")"; control="$(dig_a "$CONTROL_DOMAIN")"
+    if [[ -n "$control" ]] && { [[ "$mode" == block && "$got" == "$BLOCK4" ]] || [[ "$mode" == observe && "$got" != "$BLOCK4" ]]; }; then
+      PROBE_DNS=ok
+      if [[ "$mode" == block ]]; then DETAIL_DNS="dominio di prova bloccato, $CONTROL_DOMAIN risolve"; else DETAIL_DNS="dominio di prova solo registrato, $CONTROL_DOMAIN risolve"; fi
+      return 0
+    fi
+    sleep 1
+  done
+  PROBE_DNS=fail
+  if [[ -z "$control" ]]; then DETAIL_DNS="$CONTROL_DOMAIN non risolve: resolver o Quad9 non raggiungibili"
+  elif [[ "$mode" == block ]]; then DETAIL_DNS="il dominio di prova non risponde $BLOCK4"
+  else DETAIL_DNS="il dominio di prova è bloccato ma la modalità è osservazione"; fi
+}
+probe_ip() {
+  local mode="$1" target=RETURN
+  [[ "$mode" == block ]] && target=REJECT
+  if ! vpn_up || ! fwd_chain_exists 4; then
+    APPLIED_IP=observe; PROBE_IP=skipped; DETAIL_IP="VPN non attiva: nessuna regola applicata, arriva quando la VPN sale"; return 0
+  fi
+  if ! ipt 4 -C "$FWD_CHAIN" -i "$IFACE" -m set --match-set "$SET4" dst -j "$CHAIN" 2>/dev/null; then
+    PROBE_IP=fail; DETAIL_IP="manca il rimando a $CHAIN nella catena della VPN"
+  elif ! ipt 4 -C "$CHAIN" -j "$target" 2>/dev/null; then
+    PROBE_IP=fail; DETAIL_IP="$CHAIN non termina con $target"
+  elif ! ipset test "$SET4" "$TEST_IP" >/dev/null 2>&1; then
+    PROBE_IP=fail; DETAIL_IP="l'indirizzo di prova $TEST_IP non è nel set"
+  else
+    PROBE_IP=ok
+    if [[ "$mode" == block ]]; then DETAIL_IP="regola attiva, indirizzo di prova respinto"; else DETAIL_IP="regola attiva, indirizzo di prova solo registrato"; fi
+  fi
+}
+
+write_state() {
+  local tmp
+  tmp="$(mktemp "$STATE_DIR/.state.XXXXXX")"
+  printf '{"appliedAt":"%s","dns":{"mode":"%s","loaded":%s,"probe":"%s","detail":"%s"},"ip":{"mode":"%s","loaded":%s,"probe":"%s","detail":"%s"}}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$APPLIED_DNS" "$(zone_count)" "$PROBE_DNS" "$DETAIL_DNS" \
+    "$APPLIED_IP" "$(( $(set_count "$SET4") + $(set_count "$SET6") ))" "$PROBE_IP" "$DETAIL_IP" > "$tmp"
+  chmod 0644 "$tmp" && mv -f "$tmp" "$STATE_JSON"
+}
+
+# ---- apply: the saved lists and both modes, then the live test; non-zero when something could not be applied ----
+do_apply() {
+  local dns ip rc=0 backup
+  load_vpn
+  install -d -m 0755 "$STATE_DIR"
+  dns="$(read_mode dns)"; ip="$(read_mode ip)"
+  PROBE_DNS=skipped DETAIL_DNS="" PROBE_IP=skipped DETAIL_IP=""
+
+  load_sets || rc=1
+  APPLIED_IP="$ip"
+  if ! firewall_hook; then
+    rc=1; APPLIED_IP=observe; ipt 4 -C "$CHAIN" -j REJECT 2>/dev/null && APPLIED_IP=block; DETAIL_IP="regole del firewall non applicate"
+  fi
+  # No VPN chain (WireGuard down): nothing filters yet, whatever the mode file says. The rule comes with the VPN.
+  if ! fwd_chain_exists 4; then
+    APPLIED_IP=observe; PROBE_IP=skipped; DETAIL_IP="VPN non attiva: nessuna regola applicata, arriva quando la VPN sale"
+  fi
+
+  ensure_trust_anchor
+  backup="$(mktemp)"
+  [[ -f "$UNBOUND_CONF" ]] && cp -p "$UNBOUND_CONF" "$backup"
+  install_zone
+  write_unbound_conf "$dns"
+  local check
+  if check="$(unbound-checkconf 2>&1)" && systemctl reload-or-restart unbound && systemctl is-active --quiet unbound; then
+    APPLIED_DNS="$dns"
+  else
+    rc=1
+    warn "Unbound refused the new configuration: the previous one is put back ($(printf '%s' "$check" | grep -m1 -iE 'error|fatal' | cut -c1-200))"
+    if [[ -s "$backup" ]]; then cp -p "$backup" "$UNBOUND_CONF"; else rm -f "$UNBOUND_CONF"; fi
+    systemctl reload-or-restart unbound || true
+    APPLIED_DNS="$(conf_mode)"; DETAIL_DNS="configurazione di Unbound rifiutata"
+  fi
+  rm -f "$backup"
+
+  [[ -n "$DETAIL_DNS" ]] || probe_dns "$APPLIED_DNS"
+  [[ -n "$DETAIL_IP" ]] || probe_ip "$APPLIED_IP"
+  [[ -n "$DETAIL_DNS" ]] || DETAIL_DNS="nessun dettaglio"
+  [[ -f "$PAGE_OFF" ]] && DETAIL_DNS="$DETAIL_DNS; pagina di blocco non pubblicata"
+  [[ -n "$DETAIL_IP" ]] || DETAIL_IP="nessun dettaglio"
+  write_state
+  echo "DNS: $APPLIED_DNS (test: $PROBE_DNS, $DETAIL_DNS)"
+  echo "IP:  $APPLIED_IP (test: $PROBE_IP, $DETAIL_IP)"
+  return $rc
+}
+
+# ---- The lists: downloaded, checked and generated by the toolkit's binary (egress build), loaded only if accepted ----
+domains_url() {
+  local k v url="$DEFAULT_DOMAINS_URL"
+  if [[ -f "$EGRESS_ENV" ]]; then
+    while IFS='=' read -r k v; do [[ "$k" == EGRESS_DOMAINS_URL && -n "$v" ]] && url="$v"; done < "$EGRESS_ENV"
+  fi
+  [[ "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~/%+-]*$ ]] || die "EGRESS_DOMAINS_URL in $EGRESS_ENV is not an https URL"
+  echo "$url"
+}
+fetch() {
+  curl --fail --silent --show-error --location --retry 2 --max-time 120 --max-filesize 104857600 \
+    --proto =https --proto-redir =https -o "$2" "$1"
+}
+count_of() { [[ -f "$STATE_DIR/counts.json" ]] && sed -n "s/.*\"$1\":\([0-9]*\).*/\1/p" "$STATE_DIR/counts.json" || true; }
+not_updated() {
+  local reason; reason="$(printf '%s' "$1" | tr -c '[:print:]' ' ' | cut -c1-200)"
+  logger -t xrc-egress -p user.warning "liste non aggiornate: $reason" || true
+  printf 'failed %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$reason" > "$LAST_UPDATE"
+  warn "lists not updated: $reason (the previous lists stay)"
+}
+# Generates from a folder of raw lists and, if the generator accepts them and they apply, keeps them; otherwise the
+# previous files are put back and applied again.
+build_and_apply() {
+  local src="$1" out prev min_d=1000 min_n=100 n f code=0 msg args
+  [[ -x "$BIN" ]] || { not_updated "$BIN non trovato"; return 1; }
+  n="$(count_of domains)"; [[ -n "$n" ]] && (( n / 2 > min_d )) && min_d=$(( n / 2 ))
+  n="$(count_of nets4)";   [[ -n "$n" ]] && (( n / 2 > min_n )) && min_n=$(( n / 2 ))
+  out="$(mktemp -d "$STATE_DIR/.build.XXXXXX")"; prev="$(mktemp -d "$STATE_DIR/.prev.XXXXXX")"
+  TEMPS+=("$out" "$prev")
+  args=(egress build --domains "$src/domains.rpz" --ipv4 "$src/drop_v4.json" "$src/feodo.txt" --ipv6 "$src/drop_v6.json"
+        --out "$out" --block4 "$BLOCK4" --min-domains "$min_d" --min-nets "$min_n")
+  [[ -f "$ALLOW" ]] && args+=(--allow "$ALLOW")
+  [[ -n "$BLOCK6" ]] && args+=(--block6 "$BLOCK6")
+  msg="$("$BIN" "${args[@]}" 2>&1)" || code=$?
+  if (( code != 0 )); then
+    rm -rf "$out" "$prev"; not_updated "${msg:-egress build exit $code}"; return 1
+  fi
+  for f in threats.rpz bad4.ipset bad6.ipset counts.json; do
+    [[ -f "$STATE_DIR/$f" ]] && cp -p "$STATE_DIR/$f" "$prev/$f"
+    mv -f "$out/$f" "$STATE_DIR/$f"
+  done
+  rm -rf "$out"
+  if ! do_apply; then
+    for f in threats.rpz bad4.ipset bad6.ipset counts.json; do
+      if [[ -f "$prev/$f" ]]; then mv -f "$prev/$f" "$STATE_DIR/$f"; else rm -f "$STATE_DIR/$f"; fi
+    done
+    rm -rf "$prev"
+    do_apply || true
+    not_updated "le liste nuove non si applicano"
+    return 1
+  fi
+  rm -rf "$prev"
+  printf 'ok %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$msg" > "$LAST_UPDATE"
+  echo "$msg"
+}
+
+cmd_update() {
+  load_vpn
+  local url tmp f
+  url="$(domains_url)"
+  install -d -m 0755 "$STATE_DIR" && install -d -m 0750 "$RAW_DIR"
+  tmp="$(mktemp -d "$STATE_DIR/.download.XXXXXX")"
+  TEMPS+=("$tmp")
+  fetch "$url" "$tmp/domains.rpz"     || { not_updated "download non riuscito: lista dei domini"; exit 1; }
+  fetch "$DROP4_URL" "$tmp/drop_v4.json" || { not_updated "download non riuscito: Spamhaus DROP v4"; exit 1; }
+  fetch "$DROP6_URL" "$tmp/drop_v6.json" || { not_updated "download non riuscito: Spamhaus DROP v6"; exit 1; }
+  fetch "$FEODO_URL" "$tmp/feodo.txt"    || { not_updated "download non riuscito: Feodo Tracker"; exit 1; }
+  # The lock only now: the downloads may take minutes, and xrc-vpn's firewall-hook waits on it when the VPN comes up.
+  lock
+  build_and_apply "$tmp" || exit 1
+  # Kept for allow/unallow, which generate again without the network.
+  for f in domains.rpz drop_v4.json drop_v6.json feodo.txt; do chmod 0640 "$tmp/$f"; mv -f "$tmp/$f" "$RAW_DIR/$f"; done
+}
+
+# allow / unallow: the allow list changes, then the lists are generated again from the last download (no network).
+cmd_allow() {
+  local verb="$1" raw="${2:-}" entry tmp
+  [[ -n "$raw" && $# -eq 2 ]] || die "usage: xrc-egress $verb <domain|network>"
+  if valid_net "${raw,,}"; then
+    entry="${raw,,}"
+    # A wider network than the lists themselves accept would switch off most of the filter.
+    if [[ "$entry" == */* ]]; then
+      if [[ "$entry" == *:* ]]; then (( 10#${entry##*/} >= 16 )) || die "an IPv6 network wider than /16 is refused: $entry"
+      else (( 10#${entry##*/} >= 8 )) || die "an IPv4 network wider than /8 is refused: $entry"; fi
+    fi
+  else
+    entry="$(normalize_domain "$raw")" || die "not a domain or a network: $raw"
+  fi
+  lock
+  load_vpn
+  install -d -m 0755 "$CONF_DIR"
+  [[ -f "$ALLOW" ]] || { printf '# Never blocked by the egress filter: one domain (with its subdomains) or network per line.\n' > "$ALLOW"; chmod 0644 "$ALLOW"; }
+  if [[ "$verb" == allow ]]; then
+    if grep -qFx -- "$entry" "$ALLOW"; then echo "$entry is already in the allow list"; else printf '%s\n' "$entry" >> "$ALLOW"; echo "$entry added to the allow list"; fi
+  else
+    grep -qFx -- "$entry" "$ALLOW" || die "$entry is not in the allow list ($ALLOW)"
+    tmp="$(mktemp "$CONF_DIR/.allow.XXXXXX")"
+    grep -vFx -- "$entry" "$ALLOW" > "$tmp" || true
+    chmod 0644 "$tmp" && mv -f "$tmp" "$ALLOW"
+    echo "$entry removed from the allow list"
+  fi
+  if [[ -f "$RAW_DIR/domains.rpz" && -f "$RAW_DIR/drop_v4.json" && -f "$RAW_DIR/drop_v6.json" && -f "$RAW_DIR/feodo.txt" ]]; then
+    build_and_apply "$RAW_DIR" || die "the lists were not generated again: the change applies at the next update"
+  else
+    echo "No list downloaded yet: the change applies at the first update (xrc-egress update)."
+  fi
+}
+
+cmd_test() {
+  [[ $# -eq 1 ]] || die "usage: xrc-egress test <domain>"
+  local d name hit=""
+  d="$(normalize_domain "$1")" || die "not a domain: $1"
+  [[ -f "$UNBOUND_ZONE" ]] || die "no list loaded yet"
+  name="$d"
+  while [[ "$name" == *.* ]]; do
+    if awk -v n="$name" '$1 == n && $2 == "A" {f = 1; exit} END {exit !f}' "$UNBOUND_ZONE"; then hit="$name"; break; fi
+    name="${name#*.}"
+  done
+  if [[ -z "$hit" ]]; then
+    echo "$d is not in the loaded list: it resolves normally."
+  else
+    [[ "$hit" == "$d" ]] && echo "$d is in the list." || echo "$d is in the list through $hit."
+    if [[ "$(conf_mode)" == block ]]; then echo "DNS mode: block. It answers the block page."; else echo "DNS mode: observe. It is logged, it resolves normally."; fi
+  fi
+  [[ -f "$ALLOW" ]] && grep -qFx -- "$d" "$ALLOW" && echo "It is in the allow list: it leaves the list at the next generation."
+  return 0
+}
+
+cmd_status() {
+  local v
+  echo "DNS mode: $(read_mode dns) (file), applied: $(conf_mode); Unbound: $(systemctl is-active unbound 2>/dev/null || true)"
+  echo "IP mode:  $(read_mode ip) (file); sets: $(set_count "$SET4") IPv4, $(set_count "$SET6") IPv6 networks"
+  echo "Domains in the loaded zone: $(zone_count)"
+  if [[ -f "$LAST_UPDATE" ]]; then echo "Last update: $(cat "$LAST_UPDATE")"; else echo "Last update: never"; fi
+  for v in dns ip; do
+    [[ -f "$STATE_JSON" ]] || break
+    sed -n "s/.*\"$v\":{\"mode\":\"\([a-z]*\)\",\"loaded\":\([0-9]*\),\"probe\":\"\([a-z]*\)\",\"detail\":\"\([^\"]*\)\".*/Last test $v: \3 (\1, \2 entries) - \4/p" "$STATE_JSON"
+  done
+  echo "Blocking is switched on (and off) only with xrc-remediate: approve egress-dns-blocking or egress-ip-blocking."
+}
+
+# ---- setup (install.sh): what depends on the VPN's addresses: the VPN's DNS, the block page, its nginx site, UFW ----
+html_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&#39;/g"; }
+write_page() {
+  local title="" logo="" ext="" k v f tmp
+  if [[ -f "$SITE_ENV" ]]; then
+    while IFS='=' read -r k v; do [[ "$k" == Site__Title ]] && title="$v"; done < "$SITE_ENV"
+  fi
+  title="${title:-Filtro di sicurezza}"
+  install -d -m 0755 "$WWW_DIR"
+  rm -f "$WWW_DIR"/xrc-egress-logo.*
+  for f in "$LOGO_DIR"/logo.*; do
+    [[ -f "$f" ]] || continue
+    ext="${f##*.}"; ext="${ext,,}"
+    [[ "$ext" =~ ^(svg|png|webp|jpg|jpeg)$ ]] || continue
+    install -m 0644 "$f" "$WWW_DIR/xrc-egress-logo.$ext"; logo="/xrc-egress-logo.$ext"; break
+  done
+  title="$(html_escape "$title")"
+  tmp="$(mktemp "$WWW_DIR/.index.XXXXXX")"
+  {
+    printf '%s' '<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Sito bloccato · '
+    printf '%s' "$title"
+    printf '%s' '</title>
+<style>
+  :root { --bg: #f4f5f7; --card: #ffffff; --text: #1d2330; --muted: #5b6475; --accent: #b42318; --line: #e3e6eb; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #11151c; --card: #1a202a; --text: #e8ebf0; --muted: #a1a9b8; --accent: #f97066; --line: #2a3240; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 640px; margin: 8vh auto; padding: 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 28px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; color: var(--muted); font-weight: 600; }
+  header img { max-height: 36px; max-width: 160px; }
+  h1 { margin: 0 0 8px; font-size: 1.6rem; color: var(--accent); }
+  .site { font: 600 1.05rem ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; margin: 0 0 18px; }
+  h2 { font-size: 1.05rem; margin: 22px 0 6px; }
+  ul { margin: 0; padding-left: 20px; }
+  footer { margin-top: 18px; color: var(--muted); font-size: .88rem; }
+</style>
+</head>
+<body>
+<main>
+<div class="card">
+<header>'
+    [[ -n "$logo" ]] && printf '<img src="%s" alt="">' "$logo"
+    printf '<span>%s</span>' "$title"
+    printf '%s' '</header>
+<h1>Sito bloccato</h1>
+<p class="site" id="host"></p>
+<p>Questo sito compare in una lista pubblica di minacce conosciute (phishing, malware, server di comando di reti infette). Per proteggere i dispositivi della rete, l'"'"'accesso è stato fermato.</p>
+<h2>Cosa fare</h2>
+<ul>
+<li>Non inserire password o dati personali su questo sito, nemmeno da un'"'"'altra rete.</li>
+<li>Se pensi che sia un errore e il sito ti serve per lavoro, chiedi all'"'"'amministratore di aggiungerlo alla lista dei siti consentiti.</li>
+</ul>
+<footer>Bloccato da '
+    printf '%s' "$title"
+    printf '%s' '.</footer>
+</div>
+</main>
+<script>document.getElementById("host").textContent = location.hostname;</script>
+</body>
+</html>
+'
+  } > "$tmp"
+  chmod 0644 "$tmp" && mv -f "$tmp" "$WWW_DIR/index.html"
+}
+# Listeners on a port (tcp or udp) that would take the VPN's address (a wildcard, or the address itself) and are not
+# the program named: one line each, as ss prints them.
+foreign_listeners() {
+  local flag=-Hltnp
+  [[ "$1" == udp ]] && flag=-Hlunp
+  { ss "$flag" "sport = :$2" 2>/dev/null || true; } | awk -v a4="$BLOCK4" -v a6="[$BLOCK6]" -v ok="\"$3\"" '
+    { addr = $4; sub(/:[0-9]+$/, "", addr); sub(/%.*$/, "", addr); if (addr ~ /^\[/ && addr !~ /\]$/) addr = addr "]"
+      if ((addr == "0.0.0.0" || addr == "*" || addr == "[::]" || addr == a4 || (a6 != "[]" && addr == a6)) && index($0, ok) == 0) print }'
+}
+# nginx itself answers the VPN's address on the port (on the address, or on a wildcard it dispatches from).
+nginx_listens() {
+  { ss -Hltnp "sport = :$1" 2>/dev/null || true; } | awk -v a4="$BLOCK4" '
+    { addr = $4; sub(/:[0-9]+$/, "", addr); sub(/%.*$/, "", addr)
+      if ((addr == a4 || addr == "0.0.0.0" || addr == "*" || addr == "[::]") && index($0, "\"nginx\"") > 0) f = 1 }
+    END { exit !f }'
+}
+# The page is not published: said, recorded for state.json, and an earlier copy of the site taken away. DNS blocking
+# still answers the VPN's address; the browser then shows a connection error instead of the page.
+SITE_AVAILABLE=/etc/nginx/sites-available/$NGINX_SITE
+SITE_ENABLED=/etc/nginx/sites-enabled/$NGINX_SITE
+SITE_CONFD=/etc/nginx/conf.d/$NGINX_SITE.conf
+drop_site() {
+  local had=0 f
+  for f in "$SITE_ENABLED" "$SITE_AVAILABLE" "$SITE_CONFD"; do [[ -e "$f" || -L "$f" ]] && { rm -f "$f"; had=1; }; done
+  (( had )) && systemctl is-active --quiet nginx 2>/dev/null && { systemctl reload nginx || true; }
+  return 0
+}
+page_off() {
+  warn "the block page is not published: $1"
+  install -d -m 0755 "$STATE_DIR"
+  printf '%s\n' "$1" > "$PAGE_OFF"
+  drop_site
+}
+write_site() {
+  local site="$SITE_AVAILABLE" enabled="$SITE_ENABLED" l6="" modsec="" port others out
+  [[ -d /etc/nginx/sites-available ]] || { site="$SITE_CONFD"; enabled=""; }
+  # Only an nginx the server already runs: it is never installed or switched on here.
+  command -v nginx >/dev/null || { page_off "nginx is not installed"; return 1; }
+  systemctl is-enabled --quiet nginx 2>/dev/null || { page_off "nginx is not enabled on this server (left as it is)"; return 1; }
+  systemctl is-active --quiet nginx || { page_off "nginx is not running (left as it is)"; return 1; }
+  # nginx binds the VPN's address, at boot before WireGuard is up: only with ip_nonlocal_bind (guardians.sh sets it).
+  [[ -f /etc/sysctl.d/60-xrcopilotlab-egress.conf ]] && { sysctl -q -p /etc/sysctl.d/60-xrcopilotlab-egress.conf >/dev/null 2>&1 || true; }
+  [[ "$(sysctl -n net.ipv4.ip_nonlocal_bind 2>/dev/null)" == 1 ]] \
+    || { page_off "net.ipv4.ip_nonlocal_bind is not 1: nginx could not start before the VPN at boot"; return 1; }
+  # Ports 80 and 443 of the VPN's address must be free, or nginx's own.
+  for port in 80 443; do
+    others="$(foreign_listeners tcp "$port" nginx)"
+    [[ -z "$others" ]] || { page_off "port $port is already taken by another program: $(head -n 1 <<< "$others" | tr -s ' ')"; return 1; }
+  done
+  if [[ -n "$BLOCK6" ]]; then
+    if [[ "$(sysctl -n net.ipv6.ip_nonlocal_bind 2>/dev/null)" == 1 ]]; then
+      l6="    listen [$BLOCK6]:80 default_server;
+    listen [$BLOCK6]:443 ssl default_server;"
+    else
+      warn "net.ipv6.ip_nonlocal_bind is not 1: the block page answers on $BLOCK4 only"
+    fi
+  fi
+  install -d -m 0750 "$NGINX_TLS_DIR"
+  if [[ ! -f "$NGINX_TLS_DIR/tls.crt" ]] || ! openssl x509 -in "$NGINX_TLS_DIR/tls.crt" -noout -ext subjectAltName 2>/dev/null | grep -qF "$BLOCK4"; then
+    local san="IP:$BLOCK4"; [[ -n "$BLOCK6" ]] && san="$san,IP:$BLOCK6"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 825 -subj "/CN=Sito bloccato" \
+      -addext "subjectAltName=$san" -keyout "$NGINX_TLS_DIR/tls.key" -out "$NGINX_TLS_DIR/tls.crt" >/dev/null 2>&1
+    chmod 0600 "$NGINX_TLS_DIR/tls.key"
+  fi
+  grep -rqs ngx_http_modsecurity_module /etc/nginx/modules-enabled/ && modsec="    modsecurity off;"
+  cat > "$site" <<SITE
+# Written by xrc-egress (install.sh --with egressfilter): the page a blocked site answers, on the VPN's address only.
+server {
+    listen $BLOCK4:80 default_server;
+    listen $BLOCK4:443 ssl default_server;
+$l6
+    server_name _;
+    ssl_certificate     $NGINX_TLS_DIR/tls.crt;
+    ssl_certificate_key $NGINX_TLS_DIR/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    server_tokens off;
+    # Who was blocked is in the filter's own log (only what was blocked): no list of visits here.
+    access_log off;
+$modsec
+    root $WWW_DIR;
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+
+    location ~ ^/xrc-egress-logo\.(svg|png|webp|jpg|jpeg)\$ {
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'" always;
+        try_files \$uri =404;
+    }
+    location / { try_files /index.html =404; }
+}
+SITE
+  [[ -n "$enabled" ]] && ln -sf "$site" "$enabled"
+  if ! out="$(nginx -t 2>&1)"; then
+    page_off "nginx -t fails with the block page's site (nginx unchanged): $(tail -n 2 <<< "$out" | head -n 1)"
+    return 1
+  fi
+  systemctl reload nginx || { page_off "nginx did not reload with the block page's site"; return 1; }
+  # A reload that nginx could not carry out leaves the old workers: check it really answers the VPN's address.
+  local i
+  for i in 1 2 3 4 5; do nginx_listens 443 && break; sleep 1; done
+  nginx_listens 443 || { page_off "nginx does not listen on $BLOCK4:443 after the reload: site removed"; return 1; }
+  rm -f "$PAGE_OFF"
+  echo "Block page: https://$BLOCK4 (and http), on the VPN only."
+}
+# The VPN's DNS (WG_DNS, for xrc-vpn add) becomes the filter only after a live test that passed: devices that use it
+# have no other resolver.
+set_vpn_dns() {
+  local dns="$BLOCK4${BLOCK6:+,$BLOCK6}" tmp
+  if [[ "$PROBE_DNS" != ok ]]; then
+    echo "The VPN's DNS was NOT switched to $BLOCK4: the filter's live test did not pass ($PROBE_DNS: $DETAIL_DNS). Check xrc-egress status, then run install.sh again." >&2
+    return 0
+  fi
+  if [[ -z "$WG_DNS" ]]; then
+    tmp="$(mktemp "$(dirname "$VPN_SETTINGS")/.vpn.env.XXXXXX")"
+    { grep -v '^WG_DNS=' "$VPN_SETTINGS" || true; printf 'WG_DNS=%s\n' "$dns"; } > "$tmp"
+    chmod 0640 "$tmp" && mv -f "$tmp" "$VPN_SETTINGS"
+    echo "The VPN's users now get DNS $dns in new configurations (xrc-vpn add). Phones already set up: set DNS $BLOCK4 in the WireGuard app, or xrc-vpn reissue <name>."
+  elif [[ ",$WG_DNS," != *",$BLOCK4,"* ]]; then
+    echo "The VPN's users get DNS $WG_DNS (VPN_DNS), not this filter: those who should be filtered need DNS $BLOCK4." >&2
+  fi
+  echo "Routers (a FRITZ!Box) keep their own DNS: give their network DNS server $BLOCK4 by hand."
+  echo "There is no fallback resolver: devices that use $BLOCK4 have no DNS while this server or its Unbound is down."
+}
+open_ufw() {
+  command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "^Status: active" || return 0
+  ufw allow in on "$IFACE" to any port 53 comment xrcopilotlab-egress >/dev/null
+  ufw allow in on "$IFACE" to any port 80,443 proto tcp comment xrcopilotlab-egress >/dev/null
+  echo "UFW: DNS (53) and the block page (80, 443) opened on $IFACE only."
+}
+cmd_setup() {
+  local rc=0
+  lock
+  load_vpn
+  write_page
+  write_site || true
+  open_ufw
+  do_apply || rc=1
+  set_vpn_dns
+  return $rc
+}
+# Before Unbound is configured (guardians.sh): port 53 of the VPN's address must be free or Unbound's own.
+# systemd-resolved (127.0.0.53/54) and anything else on loopback do not count.
+cmd_preflight() {
+  local proto others=""
+  load_vpn
+  command -v ss >/dev/null || die "ss (iproute2) is needed to check port 53"
+  for proto in udp tcp; do others+="$(foreign_listeners "$proto" 53 unbound)"; done
+  [[ -z "$others" ]] || die "port 53 is already used by another program on all addresses or on $BLOCK4: $(head -n 1 <<< "$others" | tr -s ' '). Stop it or make it listen elsewhere, then install again"
+}
+
+case "${1:-}" in
+  status)   [[ $# -eq 1 ]] || die "usage: xrc-egress status"; cmd_status ;;
+  update)   [[ $# -eq 1 ]] || die "usage: xrc-egress update"; cmd_update ;;
+  allow|unallow) cmd_allow "$@" ;;
+  test)     shift; cmd_test "$@" ;;
+  apply)    lock; do_apply ;;
+  # At boot, before WireGuard: the saved sets, so the rule never points at an empty or missing set. Offline.
+  sets)     load_sets ;;
+  # From xrc-vpn's PostUp: waits a little for a running apply or update, then goes on anyway (every step is
+  # idempotent) rather than hold up the VPN.
+  firewall-hook)
+    exec 9>"$LOCK"
+    flock -w 60 9 || warn "another xrc-egress is still running: the rule is put in place anyway"
+    firewall_hook ;;
+  setup)    cmd_setup ;;
+  preflight) cmd_preflight ;;
+  *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

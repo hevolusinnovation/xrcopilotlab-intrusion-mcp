@@ -57,7 +57,22 @@ public static class FixCatalog
             ["sudo sed -i.bak 's/^SecRuleEngine .*/SecRuleEngine On/' /etc/modsecurity/xrcopilotlab/main.conf && sudo nginx -t && sudo systemctl reload nginx"],
             "Se l'ha applicata l'esecutore: `sudo xrc-remediate undo <id>` rimette la copia salvata in /var/lib/xrcopilotlab-remediation/backups/<id>/. Se è stata applicata a mano con il comando qui sopra: rimetti main.conf.bak (o SecRuleEngine DetectionOnly) e ricarica nginx.",
             "Apri il sito e la pagina di monitoraggio da un browser e controlla che rispondano, poi lancia `sudo xrc-remediate confirm {id}` (anche dalla sessione attuale)."),
+        EgressEntry("egress-dns-blocking", "I siti malevoli vengono bloccati",
+            "Chi è collegato alla VPN non riesce più ad aprire i siti che compaiono negli elenchi dei siti malevoli (phishing, malware, comando e controllo): al loro posto vede una pagina di avviso. Un sito legittimo finito per errore nell'elenco verrebbe bloccato: si sblocca subito con `sudo xrc-egress allow <sito>`.",
+            "egress-dns-observe-only", "dns-mode",
+            "Da un dispositivo dell'ufficio o dal telefono con la VPN apri un sito qualunque e http://xrc-egress-test.invalid (deve comparire la pagina di blocco), poi lancia `sudo xrc-remediate confirm {id}`."),
+        EgressEntry("egress-ip-blocking", "Gli indirizzi malevoli vengono bloccati",
+            "Il traffico della VPN verso gli indirizzi di internet usati dai criminali (reti dirottate, centri di comando dei malware) viene fermato. Un indirizzo legittimo finito per errore nell'elenco verrebbe bloccato: si sblocca subito con `sudo xrc-egress allow <indirizzo>`.",
+            "egress-ip-observe-only", "ip-mode",
+            "Da un dispositivo dell'ufficio o dal telefono con la VPN apri un sito qualunque (deve funzionare), poi prova `curl -m 5 http://192.0.2.1` (indirizzo di prova sempre nella lista: deve fallire subito con «Connection refused»), poi lancia `sudo xrc-remediate confirm {id}`."),
     ];
+
+    // The two egress entries differ only by the mode file they switch.
+    private static FixActionInfo EgressEntry(string id, string title, string explanation, string fixes, string modeFile, string confirm) =>
+        new(id, title, explanation, [fixes], FixRisk.Lockout, "proteggi", false,
+            [$"echo block | sudo tee /etc/xrcopilotlab-egress/{modeFile} && sudo systemctl restart xrcopilotlab-egress-apply.service"],
+            $"Se l'ha applicata l'esecutore: `sudo xrc-remediate undo <id>` rimette l'osservazione. A mano: `echo observe | sudo tee /etc/xrcopilotlab-egress/{modeFile} && sudo systemctl restart xrcopilotlab-egress-apply.service`.",
+            confirm);
 
     /// <summary>The action with this exact id (case-sensitive), or null.</summary>
     public static FixActionInfo? Find(string? id) =>

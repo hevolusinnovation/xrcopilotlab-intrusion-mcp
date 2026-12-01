@@ -158,7 +158,10 @@ public sealed record SuspiciousLoginsResult(string Host, bool Simulated, Period 
 }
 
 public sealed record SummaryTotals(int Attempts, int Addresses, int Bans, int CurrentlyBanned, int SuccessfulLogins, int SuspiciousLogins,
-    int FirewallBlocks, int WebAttackRequests, int CrowdsecAlerts, int IdsAlerts, int HostAlerts, int WafAlerts, int PromptInjections = 0);
+    int FirewallBlocks, int WebAttackRequests, int CrowdsecAlerts, int IdsAlerts, int HostAlerts, int WafAlerts, int PromptInjections = 0, int EgressBlocks = 0);
+
+/// <summary>One site or address a device behind the VPN tried to reach and the egress filter stopped (Mode "block") or only saw ("observe").</summary>
+public sealed record EgressBlockEntry(DateTimeOffset Time, string Target, string Device, string Kind, string Mode, int? Port, string? Protocol);
 
 public sealed record SummaryResult(
     string Host,

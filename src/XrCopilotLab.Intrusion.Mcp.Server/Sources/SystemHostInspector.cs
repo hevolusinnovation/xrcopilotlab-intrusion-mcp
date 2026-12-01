@@ -22,6 +22,9 @@ public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions c
     private const string ModSecurityMain = "/etc/modsecurity/xrcopilotlab/main.conf";
     private const string VpnUnit = "wg-quick@wgxrc";
     private const string VpnSettings = "/etc/xrcopilotlab-vpn";
+    private const string EgressDir = "/etc/xrcopilotlab-egress";
+    private const string EgressState = "/var/lib/xrcopilotlab-egress";
+    private const string EgressLog = "/var/log/xrcopilotlab-egress.log";
 
     public HostFacts Inspect(DateTimeOffset now)
     {
@@ -38,7 +41,7 @@ public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions c
         var packages = Packages("openssh-server", "nginx", "ufw", "fail2ban", "crowdsec", "crowdsec-firewall-bouncer-nftables",
             "crowdsec-firewall-bouncer-iptables", "suricata", "falco", "libnginx-mod-http-modsecurity", "modsecurity-crs", "wireguard-tools");
         string? V(string p) => packages.GetValueOrDefault(p);
-        var active = ActiveUnits("ssh", "sshd", "nginx", "fail2ban", "crowdsec", "suricata", "falco-modern-bpf", "falco-kmod", "falco-bpf", "falco", VpnUnit);
+        var active = ActiveUnits("ssh", "sshd", "nginx", "fail2ban", "crowdsec", "suricata", "falco-modern-bpf", "falco-kmod", "falco-bpf", "falco", "unbound", VpnUnit);
         bool? Running(bool installed, params string[] units) => installed ? units.Any(active.Contains) : null;
 
         var nginxOn = V("nginx") is not null;
@@ -59,6 +62,9 @@ public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions c
             Guardian("falco", V("falco"), Running(V("falco") is not null, "falco-modern-bpf", "falco-kmod", "falco-bpf", "falco"), "detection",
                 File.Exists("/etc/falco/.xrcopilotlab-managed"), logs.FalcoFiles),
             ModSecurity(V("libnginx-mod-http-modsecurity"), V("modsecurity-crs"), active.Contains("nginx")),
+            Egress("egress-dns", EgressDir + "/dns-mode", EgressState + "/threats.rpz", active.Contains("unbound")),
+            // The IP half is a firewall chain, not a daemon: no cheap unprivileged way to tell it is loaded.
+            Egress("egress-ip", EgressDir + "/ip-mode", EgressState + "/bad4.ipset", null),
         };
         var vpn = Vpn();
         // The VPN counts once xrc-vpn is set up: wireguard-tools alone may be the customer's own tunnel.
@@ -98,6 +104,15 @@ public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions c
         var mode = !on ? null : engine switch { "On" => "blocking", "DetectionOnly" => "detection", "Off" => "off", _ => "detection" };
         return new GuardianFacts("modsecurity", true, module, on && nginxRunning, mode, managed, log, exists, readable, updated,
             Note: !on ? "module installed but not switched on in nginx" : crs is null ? null : $"OWASP CRS {crs}");
+    }
+
+    // One half of the egress filter: installed when its mode file exists, watching for "observe", blocking for "block".
+    private GuardianFacts Egress(string name, string modeFile, string listFile, bool? running)
+    {
+        var (exists, readable, updated) = Probe(EgressLog);
+        if (!File.Exists(modeFile)) return new GuardianFacts(name, false, null, null, null, false, EgressLog, exists, readable, updated);
+        var mode = Lines(modeFile).Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) == "block" ? "blocking" : "detection";
+        return new GuardianFacts(name, true, null, running, mode, true, EgressLog, exists, readable, updated, Modified(listFile));
     }
 
     private static bool NginxMentions(string text)

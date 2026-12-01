@@ -29,6 +29,8 @@ public sealed class SimulatedHostInspector : IHostInspector
             G("suricata", "1:8.0.8-0ubuntu1", "detection", true, "/var/log/suricata/eve.json", rules: now.AddHours(-10)),
             G("falco", "0.45.2", "detection", true, "/var/log/falco/events.json"),
             G("modsecurity", "3.0.12-1.1build2", "detection", true, "/var/log/modsecurity/audit.json", note: "OWASP CRS 3.3.5"),
+            G("egress-dns", "1.19.2-1ubuntu3", "detection", true, "/var/log/xrcopilotlab-egress.log", rules: now.AddHours(-10)),
+            G("egress-ip", "1.0", "detection", true, "/var/log/xrcopilotlab-egress.log", rules: now.AddHours(-10)),
             G("wireguard", "1.0.20210914-1ubuntu4", null, true, "/run/xrcopilotlab-vpn/state.json", note: "4 user(s), 2 connected now; users connect to vpn.example.com"),
         ],
         [new(22, "0.0.0.0", true), new(80, "0.0.0.0", true), new(443, "0.0.0.0", true), new(3000, "0.0.0.0", true), new(8470, "127.0.0.1", false)],

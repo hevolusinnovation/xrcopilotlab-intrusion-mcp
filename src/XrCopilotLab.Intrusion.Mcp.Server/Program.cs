@@ -20,6 +20,7 @@ using XrCopilotLab.Intrusion.Mcp.Server.Agent;
 using XrCopilotLab.Intrusion.Mcp.Server.Audit;
 using XrCopilotLab.Intrusion.Mcp.Server.Authentication;
 using XrCopilotLab.Intrusion.Mcp.Server.Collector;
+using XrCopilotLab.Intrusion.Mcp.Server.Egress;
 using XrCopilotLab.Intrusion.Mcp.Server.Fixes;
 using XrCopilotLab.Intrusion.Mcp.Server.Remediation;
 using XrCopilotLab.Intrusion.Mcp.Server.Sources;
@@ -29,6 +30,8 @@ using XrCopilotLab.Intrusion.Mcp.Server.Tools;
 if (args is ["audit", ..]) return AuditCollector.Run(args[1..], Console.Out);
 // The approved fixes: this same binary as root, started by xrc-remediate in a sandboxed transient unit.
 if (args is ["remediate", ..]) return RemediateCommand.Run(args[1..], Console.Out);
+// The egress filter lists: this same binary builds them from the downloaded block lists (... egress build).
+if (args is ["egress", ..]) return EgressCommand.Run(args[1..], Console.Out);
 
 var builder = WebApplication.CreateBuilder(args);
 

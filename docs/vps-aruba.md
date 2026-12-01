@@ -351,6 +351,21 @@ Le correzioni che possono chiudervi fuori (SSH, sito) restano **in prova 10 minu
 confermate, o se il VPS si riavvia nel frattempo, il server torna da solo com'era. Per tornare indietro dopo:
 `sudo xrc-remediate undo <id>`.
 
+## 13. Filtro in uscita (facoltativo)
+
+Se il VPS fa uscire su internet il traffico delle persone (`xrc-vpn egress on`), potete farlo passare da un filtro che
+riconosce i siti e gli indirizzi malevoli (phishing, malware). Parte **solo a osservare**; il blocco lo approvate voi
+da SSH. Aggiungete `egressfilter` all'elenco del passo 4 e rilanciate l'installazione:
+
+```bash
+sudo ./install.sh --with fail2ban,crowdsec,suricata,falco,wireguard,audit,remediation,egressfilter
+sudo xrc-egress status
+```
+
+Poi il DNS `10.88.0.1` sui FRITZ!Box e sui telefoni, l'approvazione del blocco con `xrc-remediate` e l'informativa ai
+dipendenti: è tutto in [Il filtro dei siti malevoli](guida-vpn.md#il-filtro-dei-siti-malevoli-facoltativo). Il VPS deve
+poter raggiungere Quad9 sulla porta 853 (TLS): se `xrc-egress status` dice che «quad9.net non risolve», controllate che il provider non la blocchi.
+
 ## Quando qualcosa non va
 
 | Problema | Cosa controllare |

@@ -205,6 +205,10 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
       <div class="muted" id="vpn-note" style="font-size:12px"></div>
       <div class="vpn-users" id="vpn-users"></div>
     </div>
+    <div class="card" id="egress-box">
+      <h2 data-i18n="egress">Siti e indirizzi bloccati in uscita</h2>
+      <div class="vpn-users" id="egress-list"></div>
+    </div>
     <div class="card">
       <h2><span data-i18n="improve">Cosa migliorare</span> <span class="muted" style="text-transform:none;letter-spacing:0" data-i18n="last7">· ultimi 7 giorni</span></h2>
       <div class="findings" id="findings"><span class="muted">…</span></div>
@@ -261,11 +265,11 @@ const TYPES_ = { it: {
 const GUARDIANS_ = { it: {
   sshd: "Accesso remoto (SSH)", nginx: "Server web", ufw: "Firewall", fail2ban: "fail2ban · banna chi sbaglia password",
   crowdsec: "CrowdSec · riconosce gli attacchi", suricata: "Suricata · controlla la rete", falco: "Falco · controlla dentro il server",
-  modsecurity: "ModSecurity · filtra il web", wireguard: "WireGuard · VPN di dipendenti e sedi",
+  modsecurity: "ModSecurity · filtra il web", "egress-dns": "Filtro siti malevoli · VPN", "egress-ip": "Filtro indirizzi malevoli · VPN", wireguard: "WireGuard · VPN di dipendenti e sedi",
 }, en: {
   sshd: "Remote access (SSH)", nginx: "Web server", ufw: "Firewall", fail2ban: "fail2ban · bans wrong passwords",
   crowdsec: "CrowdSec · recognises attacks", suricata: "Suricata · watches the network", falco: "Falco · watches inside the host",
-  modsecurity: "ModSecurity · filters the web", wireguard: "WireGuard · VPN for staff and sites",
+  modsecurity: "ModSecurity · filters the web", "egress-dns": "Malicious sites filter · VPN", "egress-ip": "Malicious addresses filter · VPN", wireguard: "WireGuard · VPN for staff and sites",
 } };
 const STATUS_ = { it: { ok: "attivo", stopped: "FERMO", "log-unreadable": "log non leggibile", missing: "non installato" },
   en: { ok: "running", stopped: "STOPPED", "log-unreadable": "log unreadable", missing: "not installed" } };
@@ -285,6 +289,8 @@ const FINDINGS = {
   "industrial-probes": ["Qualcuno cerca sistemi industriali", "Verifica che nessuna porta di PLC o SCADA sia raggiungibile da internet, qui o su altri server della rete."],
   "waf-missing": ["Nessun firewall web legge le richieste", "Installa ModSecurity con le regole OWASP in sola osservazione: vede SQL injection, XSS e comandi in ogni richiesta, anche nel corpo delle POST, e non blocca niente."],
   "waf-detection-only": ["Il firewall web osserva soltanto", "Lascialo osservare un paio di settimane: se tra quello che avrebbe bloccato non ci sono richieste dei tuoi utenti, si può passare al blocco."],
+  "egress-dns-observe-only": ["Il filtro dei siti malevoli osserva soltanto", "Lascialo osservare una o due settimane: se nel registro non compaiono siti dei tuoi utenti, si può passare al blocco. Un sito legittimo finito per errore nell'elenco si sblocca con `sudo xrc-egress allow <sito>`."],
+  "egress-ip-observe-only": ["Il filtro degli indirizzi malevoli osserva soltanto", "Lascialo osservare una o due settimane: se nel registro non compaiono indirizzi dei tuoi utenti, si può passare al blocco. Un indirizzo legittimo finito per errore nell'elenco si sblocca con `sudo xrc-egress allow <indirizzo>`."],
   "ids-rules-stale": ["Le regole di Suricata sono vecchie", "Controlla l'aggiornamento notturno e l'accesso a internet del server."],
   "ids-missing": ["Nessun controllo della rete", "Senza Suricata nessuno si accorgerebbe del server che chiama un controllore di malware (serve circa 1,5 GB di RAM)."],
   "host-monitor-missing": ["Nessuno guarda cosa succede dentro il server", "Senza Falco, dopo un'intrusione chiavi lette, account aggiunti o un miner passerebbero inosservati (circa 230 MB di RAM)."],
@@ -331,6 +337,8 @@ const UI = {
   it: {
     simulated: "dati simulati", sAttempts: "tentativi", sAddresses: "indirizzi", sBanned: "bannati ora",
     sWaf: "attacchi web visti dal WAF", sHost: "azioni dentro il server", sBlocks: "blocchi firewall",
+    egress: "Siti e indirizzi bloccati in uscita", egressNone: "Nessun sito o indirizzo malevolo raggiunto dai dispositivi nelle ultime 24 ore.",
+    egBlocked: "bloccato", egSeen: "osservato", egDevice: "dispositivo",
     toFix: "Da sistemare", reach: "Come ti raggiunge XRCopilotLab", guardians: "Guardiani", vpn: "VPN · chi è collegato",
     improve: "Cosa migliorare", last7: "· ultimi 7 giorni",
     tabMap: "Mappa", tabFix: "Da sistemare", tabStatus: "Stato server",
@@ -391,6 +399,8 @@ const UI = {
   en: {
     simulated: "simulated data", sAttempts: "attempts", sAddresses: "addresses", sBanned: "banned now",
     sWaf: "web attacks seen by the WAF", sHost: "actions inside the host", sBlocks: "firewall blocks",
+    egress: "Sites and addresses blocked on the way out", egressNone: "No malicious site or address reached by devices in the last 24 hours.",
+    egBlocked: "blocked", egSeen: "seen", egDevice: "device",
     toFix: "To fix", reach: "How XRCopilotLab reaches you", guardians: "Guardians", vpn: "VPN · who is connected",
     improve: "What to improve", last7: "· last 7 days",
     tabMap: "Map", tabFix: "To fix", tabStatus: "Host status",
@@ -845,8 +855,19 @@ async function refreshFixes() {
   try { last.a = await api("fixes"); drawAdvice(last.a); } catch { }
 }
 
+// The last sites and addresses the egress filter stopped (or only saw). Domain, address and device are text from the
+// network: esc() on every field. The device is ours, not an attacker.
+function drawEgress(list) {
+  const rows = Array.isArray(list) ? list : [];
+  $("egress-list").innerHTML = rows.length ? rows.map(e => `<div class="vpn-user ${e.mode === "block" ? "" : "away"}">
+      <b>${esc(e.target)}${e.port ? ":" + esc(e.port) : ""}</b>
+      <span>${esc(time(e.time))} · ${t("egDevice")} ${esc(e.device)} · ${t(e.mode === "block" ? "egBlocked" : "egSeen")}</span>
+    </div>`).join("") : `<span class="muted">${t("egressNone")}</span>`;
+}
+
 async function refreshGuard() {
   try {
+    api("egress?hours=24&top=20").then(e => { last.e = e; drawEgress(e); }).catch(() => { });
     const [g, p, v] = await Promise.all([api("guardians"), api("posture"), api("vpn").catch(() => ({ installed: false }))]);
     Object.assign(last, { g, p, v });
     drawGuardians(g); drawFindings(p); drawVpn(v);
@@ -867,6 +888,7 @@ document.querySelectorAll("#langtog button").forEach(b => b.addEventListener("cl
   applyLang();
   refresh();
   if (last.g) { drawGuardians(last.g); drawFindings(last.p); drawVpn(last.v); }
+  if (last.e) drawEgress(last.e);
   if (last.a) drawAdvice(last.a);
   refreshConnection();
 }));

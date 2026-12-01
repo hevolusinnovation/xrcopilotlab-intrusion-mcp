@@ -14,5 +14,7 @@ public static class RemediationActions
             SshSettingAction.DisablePasswordAuth,
             new NginxModernTlsAction(),
             new WafBlockingAction(),
+            EgressBlockingAction.Dns,
+            EgressBlockingAction.Ip,
         }.ToDictionary(a => a.Id, StringComparer.Ordinal).AsReadOnly();
 }

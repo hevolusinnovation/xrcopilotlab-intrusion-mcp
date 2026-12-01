@@ -40,7 +40,7 @@ public static class RemediateCommand
     [
         "PrivateNetwork=yes", "ProtectSystem=strict", "ProtectHome=read-only", "NoNewPrivileges=yes", "PrivateTmp=yes",
         // nginx -t opens nginx's logs and ModSecurity's audit log: without them the nginx fixes always fail.
-        "ReadWritePaths=/var/lib/xrcopilotlab-remediation -/etc/ssh/sshd_config.d -/etc/nginx -/etc/modsecurity/xrcopilotlab -/etc/apt/apt.conf.d -/var/log/nginx -/var/log/modsecurity -/run/nginx.pid",
+        "ReadWritePaths=/var/lib/xrcopilotlab-remediation -/etc/ssh/sshd_config.d -/etc/nginx -/etc/modsecurity/xrcopilotlab -/etc/xrcopilotlab-egress -/etc/apt/apt.conf.d -/var/log/nginx -/var/log/modsecurity -/run/nginx.pid",
         "Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin",
     ];
 
