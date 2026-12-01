@@ -73,13 +73,20 @@ public sealed class EgressBlockingAction : IRemediationAction
 
     public StepResult Rollback(IHostSystem h, string backupDir)
     {
+        // The safe state is always observation: a block left on could cut the whole office off the internet, and the
+        // overdue-rollback timer must be able to recover it. So when the saved copy cannot be put back (none, a first
+        // install, or the file changed by hand since Apply) observation is forced.
         var restore = Restore(h, backupDir, _modeFile, out var hadCopy, out _);
-        if (!restore.Ok) return restore;
-        // A first install has nothing saved to put back: observation is still the state to return to.
-        if (!hadCopy) h.WriteFile(_modeFile, "observe\n");
+        var note = restore.Detail;
+        if (!restore.Ok || !hadCopy)
+        {
+            try { h.WriteFile(_modeFile, "observe\n"); }
+            catch (Exception ex) { return Fail($"{_modeFile} non si riesce a rimettere in osservazione: {ex.Message}"); }
+            note = restore.Ok ? "nessuna copia da ripristinare, osservazione imposta" : $"osservazione imposta ({restore.Detail})";
+        }
         var restart = Systemctl(h, "restart", ApplyUnit);
         return restart.ExitCode == 0
-            ? Ok($"{_modeFile} = observe, {ApplyUnit} riavviato")
+            ? Ok($"{_modeFile} = observe, {ApplyUnit} riavviato; {note}")
             : Fail($"{_modeFile} rimesso in osservazione, ma {ApplyUnit} non riparte: {Short(restart.Output)}");
     }
 

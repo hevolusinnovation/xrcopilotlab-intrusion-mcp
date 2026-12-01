@@ -141,6 +141,21 @@ public class EgressActionTests
     }
 
     [Theory, MemberData(nameof(Cases))]
+    public void Rollback_forces_observe_when_the_mode_file_was_changed_by_hand(string id, string file, string key, int min)
+    {
+        Ready(file, key, min);
+        var a = Action(id);
+        Assert.True(a.Apply(_h, Backup).Ok);
+        _h.Files[file] = "block # edited\n";
+        _h.Ran.Clear();
+        var r = a.Rollback(_h, Backup);
+        Assert.True(r.Ok);
+        Assert.Contains("a mano", r.Detail);
+        Assert.Equal("observe\n", _h.Files[file]);
+        Assert.Contains("systemctl restart " + Unit, _h.Ran);
+    }
+
+    [Theory, MemberData(nameof(Cases))]
     public void Rollback_fails_when_the_restart_fails(string id, string file, string key, int min)
     {
         _ = (key, min);
@@ -161,7 +176,7 @@ public class EgressActionTests
         Assert.Contains(file, e.ManualCommands[0]);
         Assert.Contains("sudo xrc-egress allow", e.Explanation);
         Assert.Contains("sudo xrc-remediate confirm {id}", e.ConfirmInstruction);
-        Assert.Contains("xrc-egress-test.invalid", e.ConfirmInstruction);
+        Assert.Contains(key == "dns" ? "xrc-egress-test.invalid" : "curl -m 5 http://192.0.2.1", e.ConfirmInstruction);
         Assert.Contains($"echo observe | sudo tee {file}", e.UndoExplanation);
     }
 }

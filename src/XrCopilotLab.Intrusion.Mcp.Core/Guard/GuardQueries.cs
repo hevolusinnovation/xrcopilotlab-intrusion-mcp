@@ -142,6 +142,8 @@ public sealed class GuardQueries(IHostInspector inspector, IntrusionQueries intr
         ["suricata"] = "Network IDS: checks all traffic against known attack signatures, and sees the host calling a malware controller.",
         ["falco"] = "Watches what happens inside the host: sensitive files read, shells from the web server, keys added, miners.",
         ["modsecurity"] = "Web application firewall (OWASP CRS): reads every request, bodies included; detection only unless switched on.",
+        ["egress-dns"] = "Filtra i siti malevoli per chi passa dalla VPN",
+        ["egress-ip"] = "Respinge gli indirizzi malevoli per chi passa dalla VPN",
         ["wireguard"] = "The customer's VPN: their people and sites reach the internal network with a key per device; it does not answer anyone else.",
     };
 

@@ -74,7 +74,13 @@ public class FixCatalogTests
             if (a.Risk != FixRisk.Lockout) { Assert.Null(a.ConfirmInstruction); continue; }
             Assert.Contains("sudo xrc-remediate confirm fix-0123456789ab", a.ConfirmFor("fix-0123456789ab"));
             if (a.Id.StartsWith("ssh-", StringComparison.Ordinal)) Assert.Contains("NUOVA sessione SSH", a.ConfirmInstruction);
-            else if (a.Id.StartsWith("egress-", StringComparison.Ordinal)) Assert.Contains("xrc-egress-test.invalid", a.ConfirmInstruction);
+            else if (a.Id == "egress-dns-blocking") { Assert.Contains("xrc-egress-test.invalid", a.ConfirmInstruction); Assert.DoesNotContain("SSH", a.ConfirmInstruction); }
+            else if (a.Id == "egress-ip-blocking")
+            {
+                Assert.Contains("192.0.2.1", a.ConfirmInstruction);
+                Assert.DoesNotContain("xrc-egress-test.invalid", a.ConfirmInstruction);
+                Assert.DoesNotContain("SSH", a.ConfirmInstruction);
+            }
             else
             {
                 Assert.Contains("browser", a.ConfirmInstruction);
