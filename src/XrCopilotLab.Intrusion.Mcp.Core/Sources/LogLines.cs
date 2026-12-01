@@ -12,7 +12,8 @@ public sealed record LogSet(
     IEnumerable<string> Crowdsec,
     IEnumerable<string>? Suricata = null,
     IEnumerable<string>? Falco = null,
-    IEnumerable<string>? ModSecurity = null);
+    IEnumerable<string>? ModSecurity = null,
+    IEnumerable<string>? Egress = null);
 
 /// <summary>The names of the logs, as an agent sends them to the collector and as the collector stores them.</summary>
 public static class LogNames
@@ -25,8 +26,9 @@ public static class LogNames
     public const string Suricata = "suricata";
     public const string Falco = "falco";
     public const string ModSecurity = "modsecurity";
+    public const string Egress = "egress";
 
-    public static readonly IReadOnlyList<string> All = [Fail2ban, Auth, Firewall, WebAccess, Crowdsec, Suricata, Falco, ModSecurity];
+    public static readonly IReadOnlyList<string> All = [Fail2ban, Auth, Firewall, WebAccess, Crowdsec, Suricata, Falco, ModSecurity, Egress];
 
     public static bool IsKnown(string? name) => name is not null && All.Contains(name, StringComparer.Ordinal);
 }
@@ -46,6 +48,7 @@ public static class LogLines
         foreach (var e in Parse(LogNames.Suricata, logs.Suricata ?? [], zone, now, local)) yield return e;
         foreach (var e in Parse(LogNames.Falco, logs.Falco ?? [], zone, now, local)) yield return e;
         foreach (var e in Parse(LogNames.ModSecurity, logs.ModSecurity ?? [], zone, now, local)) yield return e;
+        foreach (var e in Parse(LogNames.Egress, logs.Egress ?? [], zone, now, local)) yield return e;
     }
 
     public static IEnumerable<LogEvent> Parse(string log, IEnumerable<string> lines, TimeZoneInfo zone, DateTimeOffset now, IReadOnlySet<string>? local = null)
@@ -71,6 +74,7 @@ public static class LogLines
             case LogNames.Suricata: return SuricataEveParser.TryParse(line, local ?? NoAddresses, out e);
             case LogNames.Falco: return FalcoParser.TryParse(line, out e);
             case LogNames.ModSecurity: return ModSecurityParser.TryParse(line, zone, out e);
+            case LogNames.Egress: return EgressLogParser.TryParse(line, zone, now, out e);
             default:
                 e = null;
                 return false;

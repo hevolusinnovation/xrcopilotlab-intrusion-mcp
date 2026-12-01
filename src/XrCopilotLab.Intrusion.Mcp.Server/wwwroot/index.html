@@ -205,6 +205,10 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
       <div class="muted" id="vpn-note" style="font-size:12px"></div>
       <div class="vpn-users" id="vpn-users"></div>
     </div>
+    <div class="card" id="egress-box">
+      <h2 data-i18n="egress">Siti e indirizzi bloccati in uscita</h2>
+      <div class="vpn-users" id="egress-list"></div>
+    </div>
     <div class="card">
       <h2><span data-i18n="improve">Cosa migliorare</span> <span class="muted" style="text-transform:none;letter-spacing:0" data-i18n="last7">· ultimi 7 giorni</span></h2>
       <div class="findings" id="findings"><span class="muted">…</span></div>
@@ -331,6 +335,8 @@ const UI = {
   it: {
     simulated: "dati simulati", sAttempts: "tentativi", sAddresses: "indirizzi", sBanned: "bannati ora",
     sWaf: "attacchi web visti dal WAF", sHost: "azioni dentro il server", sBlocks: "blocchi firewall",
+    egress: "Siti e indirizzi bloccati in uscita", egressNone: "Nessun sito o indirizzo malevolo raggiunto dai dispositivi nelle ultime 24 ore.",
+    egBlocked: "bloccato", egSeen: "osservato", egDevice: "dispositivo",
     toFix: "Da sistemare", reach: "Come ti raggiunge XRCopilotLab", guardians: "Guardiani", vpn: "VPN · chi è collegato",
     improve: "Cosa migliorare", last7: "· ultimi 7 giorni",
     tabMap: "Mappa", tabFix: "Da sistemare", tabStatus: "Stato server",
@@ -391,6 +397,8 @@ const UI = {
   en: {
     simulated: "simulated data", sAttempts: "attempts", sAddresses: "addresses", sBanned: "banned now",
     sWaf: "web attacks seen by the WAF", sHost: "actions inside the host", sBlocks: "firewall blocks",
+    egress: "Sites and addresses blocked on the way out", egressNone: "No malicious site or address reached by devices in the last 24 hours.",
+    egBlocked: "blocked", egSeen: "seen", egDevice: "device",
     toFix: "To fix", reach: "How XRCopilotLab reaches you", guardians: "Guardians", vpn: "VPN · who is connected",
     improve: "What to improve", last7: "· last 7 days",
     tabMap: "Map", tabFix: "To fix", tabStatus: "Host status",
@@ -845,8 +853,19 @@ async function refreshFixes() {
   try { last.a = await api("fixes"); drawAdvice(last.a); } catch { }
 }
 
+// The last sites and addresses the egress filter stopped (or only saw). Domain, address and device are text from the
+// network: esc() on every field. The device is ours, not an attacker.
+function drawEgress(list) {
+  const rows = Array.isArray(list) ? list : [];
+  $("egress-list").innerHTML = rows.length ? rows.map(e => `<div class="vpn-user ${e.mode === "block" ? "" : "away"}">
+      <b>${esc(e.target)}${e.port ? ":" + esc(e.port) : ""}</b>
+      <span>${esc(time(e.time))} · ${t("egDevice")} ${esc(e.device)} · ${t(e.mode === "block" ? "egBlocked" : "egSeen")}</span>
+    </div>`).join("") : `<span class="muted">${t("egressNone")}</span>`;
+}
+
 async function refreshGuard() {
   try {
+    api("egress?hours=24&top=20").then(e => { last.e = e; drawEgress(e); }).catch(() => { });
     const [g, p, v] = await Promise.all([api("guardians"), api("posture"), api("vpn").catch(() => ({ installed: false }))]);
     Object.assign(last, { g, p, v });
     drawGuardians(g); drawFindings(p); drawVpn(v);
@@ -867,6 +886,7 @@ document.querySelectorAll("#langtog button").forEach(b => b.addEventListener("cl
   applyLang();
   refresh();
   if (last.g) { drawGuardians(last.g); drawFindings(last.p); drawVpn(last.v); }
+  if (last.e) drawEgress(last.e);
   if (last.a) drawAdvice(last.a);
   refreshConnection();
 }));

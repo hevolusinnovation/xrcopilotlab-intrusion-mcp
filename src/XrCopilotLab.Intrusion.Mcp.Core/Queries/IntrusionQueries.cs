@@ -162,7 +162,8 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
             inPeriod.Count(e => e.Kind == LogEventKind.IdsAlert),
             inPeriod.Count(e => e.Kind == LogEventKind.HostAlert),
             inPeriod.Count(e => e.Kind == LogEventKind.WafAlert),
-            inPeriod.Count(e => e.Injection is not null && e.Kind != LogEventKind.InvalidUser));
+            inPeriod.Count(e => e.Injection is not null && e.Kind != LogEventKind.InvalidUser),
+            inPeriod.Count(e => e.Kind == LogEventKind.EgressBlock));
 
         return new SummaryResult(source.Hostname, source.Simulated, period, totals, byType, byCountry, ThreatAnalyzer.TargetedPorts(inPeriod, 15),
             reports.Take(Math.Clamp(top, 1, MaxTop)).ToList(), campaigns, suspicious, points,
@@ -170,6 +171,15 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
                 .Select(ThreatAnalyzer.ToHostAlert).ToList(),
             geo.Attribution);
     }
+
+    /// <summary>The latest sites and addresses blocked (or, in observe mode, seen) on their way out, newest first.</summary>
+    public IReadOnlyList<EgressBlockEntry> EgressBlocks(DateTimeOffset now, Period period, int top) =>
+        source.Read(period.From, period.To)
+            .Where(e => e.Kind == LogEventKind.EgressBlock)
+            .OrderByDescending(e => e.Time)
+            .Take(Math.Clamp(top, 1, MaxTop))
+            .Select(e => new EgressBlockEntry(e.Time, e.Path ?? "", e.SourceIp, e.Rule ?? "", e.Detail ?? "", e.TargetPort, e.Protocol))
+            .ToList();
 
     public HostActivityResult HostActivity(DateTimeOffset now, Period period, string? attackType, bool unlinkedOnly)
     {
@@ -200,6 +210,7 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
         LogOrigin.Suricata => "suricata",
         LogOrigin.Falco => "falco",
         LogOrigin.ModSecurity => "modsecurity",
+        LogOrigin.Egress => "egress",
         _ => "crowdsec",
     };
 

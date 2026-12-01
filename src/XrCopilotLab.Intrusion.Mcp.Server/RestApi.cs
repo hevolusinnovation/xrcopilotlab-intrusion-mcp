@@ -51,6 +51,10 @@ public static class RestApi
             Answer(http, scope, clock, host, ct, (q, now) =>
                 q.HostActivity(now, q.Resolve(now, hours, since, until, slotMinutes), Blank(attackType), unlinkedOnly ?? false)));
 
+        api.MapGet("/egress", (HttpContext http, QueryScope scope, TimeProvider clock, string? host, int? hours, DateTimeOffset? since,
+                DateTimeOffset? until, int? top, CancellationToken ct) =>
+            Answer(http, scope, clock, host, ct, (q, now) => q.EgressBlocks(now, q.Resolve(now, hours, since, until), top ?? 20)));
+
         // What follows is about the host this server runs on: a collector runs elsewhere and has none of it.
         if (collector) return;
 

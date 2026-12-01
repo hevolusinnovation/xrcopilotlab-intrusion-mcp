@@ -51,6 +51,15 @@ public enum LogEventKind
     /// detection-only mode the request went through: it was an attack all the same, and the WAF saw its body too.
     /// </summary>
     WafAlert,
+
+    /// <summary>
+    /// A device behind the VPN asked for a known-malicious site (Unbound RPZ) or tried to reach a known-malicious address
+    /// (kernel log), and was blocked or, in observe mode, only seen. <see cref="LogEvent.SourceIp"/> is the device (a
+    /// VPN or office address, never an attacker): these events are not attackers, bans or map points.
+    /// <see cref="LogEvent.Path"/> is the domain or destination IP, <see cref="LogEvent.Rule"/> is <c>dns</c> or <c>ip</c>,
+    /// <see cref="LogEvent.Detail"/> is <c>block</c> or <c>observe</c>.
+    /// </summary>
+    EgressBlock,
 }
 
 /// <summary>Which log the event comes from.</summary>
@@ -64,6 +73,7 @@ public enum LogOrigin
     Suricata,
     Falco,
     ModSecurity,
+    Egress,
 }
 
 /// <summary>

@@ -40,6 +40,9 @@ public sealed class LogFileOptions
     /// <summary>ModSecurity's JSON audit log (OWASP CRS, detection only): web attacks, request bodies included. <c>install.sh --with modsecurity</c> writes it here.</summary>
     public List<string> ModSecurityFiles { get; set; } = ["/var/log/modsecurity/audit.json*"];
 
+    /// <summary>Egress filter log (rsyslog): sites and addresses blocked, or only seen, on their way out of the VPN. <c>xrc-egress</c> writes it here.</summary>
+    public List<string> EgressFiles { get; set; } = ["/var/log/xrcopilotlab-egress.log*"];
+
     /// <summary>Who is connected to the customer's VPN, written every minute by <c>xrc-vpn state</c> (no key in it). <c>install.sh --with wireguard</c>.</summary>
     public string VpnStateFile { get; set; } = "/run/xrcopilotlab-vpn/state.json";
 
@@ -81,7 +84,7 @@ public sealed class FileLogSource(LogFileOptions options, ILogger<FileLogSource>
 
     private IEnumerable<List<string>> AllPatterns() =>
         [options.Fail2banFiles, options.AuthFiles, options.FirewallFiles, options.WebAccessFiles, options.CrowdsecFiles, options.SuricataFiles, options.FalcoFiles,
-            options.ModSecurityFiles];
+            options.ModSecurityFiles, options.EgressFiles];
 
     private IReadOnlySet<string>? _local;
 
@@ -121,7 +124,8 @@ public sealed class FileLogSource(LogFileOptions options, ILogger<FileLogSource>
             Lines(options.CrowdsecFiles, since),
             Lines(options.SuricataFiles, since),
             Lines(options.FalcoFiles, since),
-            Lines(options.ModSecurityFiles, since));
+            Lines(options.ModSecurityFiles, since),
+            Lines(options.EgressFiles, since));
         var host = Hostname;
         var events = LogLines.Parse(logs, _zone, now, Local)
             .Where(e => e.Time >= since && e.Time <= now)
