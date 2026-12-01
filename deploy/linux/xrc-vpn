@@ -20,6 +20,9 @@
 #   xrc-vpn lan <network>[,<network>] | auto the internal network(s) the VPN opens (IPv4 and IPv6)
 #   xrc-vpn lan none                         a central server (a VPS) with no network of its own: the sites' routers
 #                                            and the users meet here, and every site reaches the others
+#   xrc-vpn egress on|off                    on: the sites and the users may also reach the internet through this server
+#                                            (their router or app sends all its traffic into the VPN), so the server's
+#                                            guardians see it; off (the default): only the VPN's own networks
 #   xrc-vpn init | firewall up|down | state  used by systemd; init is safe to run again
 #
 # Run as root, or as a member of the group vpn-admin (sudo, own password): only this command, nothing else as root.
@@ -48,12 +51,12 @@ die() { echo "xrc-vpn: $*" >&2; exit 1; }
 # The settings, written by install.sh (VPN_* at install), "endpoint" and "lan". Read as data, never sourced.
 # WG_LAN holds the internal networks, IPv4 and IPv6 mixed. WG_SUBNET6 is the VPN's own IPv6 network (a ULA /64 made
 # at the first start, unique to this site), or "off".
-WG_PORT=51820 WG_SUBNET=10.88.0.0/24 WG_SUBNET6="" WG_ENDPOINT="" WG_LAN="" WG_DNS=""
+WG_PORT=51820 WG_SUBNET=10.88.0.0/24 WG_SUBNET6="" WG_ENDPOINT="" WG_LAN="" WG_DNS="" WG_EGRESS=off
 load_settings() {
   [[ -f "$SETTINGS" ]] || return 0
   local k v
   while IFS='=' read -r k v; do
-    case "$k" in WG_PORT|WG_SUBNET|WG_SUBNET6|WG_ENDPOINT|WG_LAN|WG_DNS) printf -v "$k" '%s' "$v" ;; esac
+    case "$k" in WG_PORT|WG_SUBNET|WG_SUBNET6|WG_ENDPOINT|WG_LAN|WG_DNS|WG_EGRESS) printf -v "$k" '%s' "$v" ;; esac
   done < "$SETTINGS"
 }
 save_setting() {
@@ -216,7 +219,7 @@ cmd_init() {
   write_state
 }
 
-# ---- Routing: the VPN reaches the internal network(s) only, never the internet through this server ----
+# ---- Routing: the VPN reaches the internal network(s) only; the internet through this server only with egress on ----
 fw() { if [[ "$1" == 6 ]]; then shift; ip6tables -w "$@"; else iptables -w "$@"; fi; }
 chains_up() {
   local v="$1"
@@ -265,6 +268,21 @@ firewall_up() {
       done
     done
   done
+  # Egress (xrc-vpn egress on): the VPN's own addresses and the sites' IPv4 networks go out to the internet from this
+  # server's public address. IPv4 only: the sites keep their own IPv6, if any.
+  if [[ "$WG_EGRESS" == on ]]; then
+    local wan
+    wan="$(ip -4 route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')"
+    if [[ -n "$wan" ]]; then
+      for net in "$WG_SUBNET" $(router_lans | tr , ' '); do
+        is_v6 "$net" && continue
+        fw 4 -A "$FWD_CHAIN" -i "$IFACE" -o "$wan" -s "$net" -j ACCEPT
+        fw 4 -t nat -A "$NAT_CHAIN" -s "$net" -o "$wan" -j MASQUERADE
+      done
+    else
+      echo "xrc-vpn: egress is on but this server has no IPv4 default route: nothing goes out" >&2
+    fi
+  fi
   fw 4 -A "$FWD_CHAIN" -i "$IFACE" -j DROP
   (( have6 )) && fw 6 -A "$FWD_CHAIN" -i "$IFACE" -j DROP
   return 0
@@ -448,6 +466,7 @@ cmd_show() {
     fi
     local sites; sites="$(router_lans)"
     [[ -z "$sites" ]] || echo "Sites' networks    $sites"
+    echo "Internet egress    $WG_EGRESS$([[ "$WG_EGRESS" == on ]] && echo ": the sites may go out to the internet through this server")"
     [[ -z "$others" ]] || echo "Not opened         $others"
   fi
 }
@@ -511,6 +530,20 @@ cmd_lan() {
   [[ "$old" == "$WG_LAN" ]] || stale_users "networks"
 }
 
+cmd_egress() {
+  local v="${1:-}"
+  [[ "$v" == on || "$v" == off ]] || die "usage: xrc-vpn egress on|off"
+  save_setting WG_EGRESS "$v"
+  load_settings
+  apply
+  if [[ "$v" == on ]]; then
+    echo "Egress on: the sites and the users that send all their traffic into the VPN reach the internet from this server,"
+    echo "and its guardians see that traffic. On a FRITZ!Box: tick 'send all network traffic through the VPN' (no kill switch)."
+  else
+    echo "Egress off: only the VPN's own networks; the internet stays on each site's own line."
+  fi
+}
+
 cmd_list() {
   load_settings
   local now f name dump hs
@@ -565,8 +598,9 @@ case "${1:-}" in
   show)     shift; cmd_show "$@" ;;
   endpoint) shift; cmd_endpoint "$@" ;;
   lan)      shift; cmd_lan "$@" ;;
+  egress)   shift; cmd_egress "$@" ;;
   init)     cmd_init ;;
   firewall) case "${2:-}" in up) firewall_up ;; down) firewall_down ;; *) die "usage: xrc-vpn firewall up|down" ;; esac ;;
   state)    write_state ;;
-  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

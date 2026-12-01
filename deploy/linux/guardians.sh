@@ -444,11 +444,12 @@ guardian_wireguard() {
 
   # The settings given now are written; those not given keep what an earlier run wrote.
   local k v var re
-  for k in ENDPOINT SUBNET SUBNET6 PORT LAN DNS; do
+  for k in ENDPOINT SUBNET SUBNET6 PORT LAN DNS EGRESS; do
     var="VPN_$k"; v="${!var:-}"
     [[ -n "$v" ]] || continue
     case "$k" in
       ENDPOINT) re='^[][A-Za-z0-9.:-]{1,260}$'; [[ "$v" =~ $re ]] || { echo "wireguard: VPN_ENDPOINT is not an address or a name" >&2; return 1; } ;;
+      EGRESS)   [[ "$v" == on || "$v" == off ]] || { echo "wireguard: VPN_EGRESS must be on or off" >&2; return 1; } ;;
       SUBNET)   [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.0/24$ ]] || { echo "wireguard: VPN_SUBNET must be a /24 (10.88.0.0/24)" >&2; return 1; } ;;
       SUBNET6)  [[ "$v" == off || "$v" =~ ^[0-9a-f:]+::/64$ ]] || { echo "wireguard: VPN_SUBNET6 must be a /64 ending in :: (fd12:3456:789a::/64) or off" >&2; return 1; } ;;
       PORT)     [[ "$v" =~ ^[0-9]{1,5}$ ]] || { echo "wireguard: VPN_PORT is not a port" >&2; return 1; } ;;

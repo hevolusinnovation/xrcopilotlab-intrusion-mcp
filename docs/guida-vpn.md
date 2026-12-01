@@ -341,3 +341,4 @@ Il telefono raggiunge entrambe le sedi. Quando è a casa o in ufficio, sul Wi-Fi
 | `xrc-vpn show [<nome>]` | Impostazioni del server, o i campi di un router |
 | `xrc-vpn endpoint <IP o nome>` | Indirizzo pubblico a cui si collegano gli utenti |
 | `xrc-vpn lan <reti> \| auto \| none` | Reti interne che la VPN apre; `none` su un server centrale (VPS) |
+| `xrc-vpn egress on \| off` | `on`: le sedi e gli utenti possono anche uscire su internet dal server (sul FRITZ!Box: *inviare tutto il traffico tramite la VPN*), e i guardiani del server vedono quel traffico; `off` (predefinito): solo le reti della VPN |

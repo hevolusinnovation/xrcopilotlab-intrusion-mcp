@@ -1119,6 +1119,7 @@ xrc-vpn list                          # who exists, last connection
 xrc-vpn revoke mario-telefono         # out at once
 xrc-vpn endpoint 93.41.10.7           # change the public address users connect to (IPv4, IPv6 or a name)
 xrc-vpn lan 192.168.1.0/24            # the internal network(s) the VPN opens, IPv4 and IPv6 (auto = guess again)
+xrc-vpn egress on                     # the sites and users may also browse the internet through this server (off by default)
 xrc-vpn reissue mario-telefono        # a new configuration after the address or the networks changed
 xrc-vpn show                          # the server's settings, and the networks on the server it does NOT open
 ```
@@ -1131,7 +1132,11 @@ does **not** open: on a server with more than one network card, check them, and 
 network of its own: it is the meeting point. Each site's router connects to it (no port to open at the sites, the
 keepalive keeps the tunnel up even behind a carrier-grade NAT) and every site reaches the others, with the VPN users;
 the PCs behind a router need nothing installed. Each site keeps browsing the internet on its own line: only the traffic
-for the other sites goes through the VPS. Every site needs its own network (two FRITZ!Boxes both on `192.168.178.0/24`:
+for the other sites goes through the VPS. With `xrc-vpn egress on` (or `VPN_EGRESS=on` at install) a site may send all
+its traffic into the VPN instead (on a FRITZ!Box: *send all network traffic through the VPN*, no kill switch): it goes
+out to the internet from the VPS's address (IPv4, NAT), and the VPS's guardians see it — Suricata on the public
+interface sees it after the NAT, so its alerts name the VPS, not the PC. The cost: more latency, the VPS's bandwidth,
+and a site that sends everything loses the internet while the VPS is down. Every site needs its own network (two FRITZ!Boxes both on `192.168.178.0/24`:
 change one). A FRITZ!Box imports a file: `xrc-vpn add casa-fritz --lan 192.168.178.0/24 > casa-fritz.conf`, then
 *Internet > Permit Access > VPN (WireGuard) > Add connection*. When a site is added, the users added before it are
 listed: `xrc-vpn reissue` gives them the new site's network. Step by step, in Italian:
