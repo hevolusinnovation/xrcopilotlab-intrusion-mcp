@@ -196,6 +196,12 @@ app.MapGet("/healthz", (IOptionsMonitor<ApiKeyOptions> keys, IOptionsMonitor<Col
 
 app.MapGet("/livez", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 
+// The page's title and logo for this installation (Site:Title, Site:LogoFile); the product's own by default.
+var brand = SiteBrand.Resolve(builder.Configuration.GetSection(SiteOptions.SectionName).Get<SiteOptions>() ?? new SiteOptions(),
+    app.Environment.WebRootPath ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"));
+app.MapGet("/brand", () => Results.Json(new { title = brand.Title })).AllowAnonymous();
+app.MapGet("/logo", () => Results.File(brand.LogoPath, brand.LogoContentType)).AllowAnonymous();
+
 app.MapMcp("/mcp").RequireAuthorization(KeyPolicies.Query);
 app.MapRestApi(server.IsCollector);
 if (server.IsCollector) app.MapIngest();

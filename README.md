@@ -1067,6 +1067,8 @@ sudo PUBLIC_URL=https://guardiano.cliente.it/intrusion-mcp ./install.sh
 | Variable | What it does |
 |---|---|
 | `PUBLIC_URL` | The address XRCopilotLab uses, on the customer's domain (`https://…`): the DNS name, nginx with TLS and the firewall must already be in place (see [Where it answers](#3-where-it-answers)) |
+| `SITE_TITLE` | The monitoring page's title for this installation (default *Hevolus Intrusion MCP*), at most 60 characters |
+| `SITE_LOGO` | An image (svg, png, webp, jpg) for the page's logo, copied to `/etc/xrcopilotlab-intrusion-mcp/`; without it, the Hevolus logo |
 
 It goes to `/etc/xrcopilotlab-intrusion-mcp/site.env`; a later run without it keeps the file. Remove the file to forget it.
 
@@ -1666,6 +1668,8 @@ records the key's id as its source (`mcp:propose`, `api:propose`).
 | `Logs:AuditStateFile` | `/var/lib/xrcopilotlab-audit/state.json` | The host as the audit saw it and its baseline, written every 15 minutes by `xrcopilotlab-audit.service` (no secret in it) |
 | `Site:LocationUrls` | `https://ipwho.is/`, `https://ipapi.co/json/` | Services that return the server's own public-IP location, tried in order, to place it on the map (city/country, no name). `Site:LocationFile` reads the location from a file instead, for a server with no outbound access or the lab |
 | `Connection:PublicUrl` | — | The customer's own public address for XRCopilotLab (`https://guardiano.cliente.it/intrusion-mcp`; `PUBLIC_URL` at install). When set, it is the address; without it a test tunnel gives a temporary one |
+| `Site:Title` | *Hevolus Intrusion MCP* | The monitoring page's title (`SITE_TITLE` at install) |
+| `Site:LogoFile` | — | The page's logo, an svg/png/webp/jpg file (`SITE_LOGO` at install); missing or not an image: the Hevolus logo |
 | `Connection:TunnelUrlFile` | `/var/lib/.../tunnel/url` | Where a test tunnel writes its temporary public address |
 | `Logs:LocalAddresses` | the interfaces' addresses | The server's own addresses, to tell an attack coming in from a connection the server opened |
 | `Logs:TimeZone` | system zone | IANA id; fail2ban writes local time |
@@ -1834,7 +1838,7 @@ is where.
 | `/opt/xrcopilotlab-intrusion-mcp/` | The program, `appsettings.Production.json`, `geo/` (the optional DB-IP file), `VERSION` | everyone (no secrets) |
 | `/etc/xrcopilotlab-intrusion-mcp/env` | `ApiKeys__Hash`: the SHA-256 of XRCopilotLab's key; optionally a propose key's `ApiKeys__Keys__1__*` (see [Connect Claude Desktop](#connect-claude-desktop)) | root and the service |
 | `/etc/xrcopilotlab-intrusion-mcp/dashboard.env` | `ApiKeys__Keys__0__Id=dashboard`, `ApiKeys__Keys__0__Hash`: the fingerprint of the page's own key (the page reads the API through nginx, which adds that key; the browser never sees it) | root and the service |
-| `/etc/xrcopilotlab-intrusion-mcp/site.env` | `Connection__PublicUrl`, from `PUBLIC_URL` | root and the service |
+| `/etc/xrcopilotlab-intrusion-mcp/site.env` | `Connection__PublicUrl`, `Site__Title`, `Site__LogoFile`, from `PUBLIC_URL`, `SITE_TITLE`, `SITE_LOGO` (and the logo file beside it) | root and the service |
 | `/etc/nginx/xrcopilotlab-dashboard/` | The page's certificate, its password file (`htpasswd`, user `admin`) and the page's key for nginx (`key.conf`) | root, nginx |
 | `/etc/systemd/system/xrcopilotlab-intrusion-mcp.service` | The service: runs as the user `xrcopilot-intrusion`, read-only system, `/var/log` read-only, no privileges | everyone |
 | `/etc/xrcopilotlab-vpn/vpn.env` | With `--with wireguard`: `WG_ENDPOINT`, `WG_PORT`, `WG_SUBNET`, `WG_SUBNET6`, `WG_LAN`, `WG_DNS` (the `VPN_*` values above, and what `xrc-vpn endpoint` and `xrc-vpn lan` change) | root |

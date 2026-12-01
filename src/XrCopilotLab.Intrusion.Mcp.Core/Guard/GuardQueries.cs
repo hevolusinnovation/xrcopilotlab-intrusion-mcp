@@ -20,6 +20,12 @@ public sealed class SiteOptions
 
     public List<string> LocationUrls { get; set; } = ["https://ipwho.is/", "https://ipapi.co/json/"];
     public string? LocationFile { get; set; }
+
+    /// <summary>The monitoring page's title (<c>Site:Title</c>); null = the product's own.</summary>
+    public string? Title { get; set; }
+
+    /// <summary>An image file shown as the page's logo (<c>Site:LogoFile</c>: svg, png, webp or jpg); null = the product's own.</summary>
+    public string? LogoFile { get; set; }
 }
 
 /// <summary>Where the server is on the page's map, from its public IP. All fields may be null until it is resolved.</summary>

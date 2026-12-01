@@ -132,9 +132,9 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
 </head>
 <body>
 <header class="top">
-  <img src="hevolus-logo.svg" alt="Hevolus">
+  <img src="logo" alt="logo" id="brand-logo">
   <span class="sep"></span>
-  <h1>Hevolus Intrusion MCP<span class="badge" id="simulated" hidden data-i18n="simulated">dati simulati</span><small id="host">…</small></h1>
+  <h1><span id="brand-title">Hevolus Intrusion MCP</span><span class="badge" id="simulated" hidden data-i18n="simulated">dati simulati</span><small id="host">…</small></h1>
   <div class="langtog" id="langtog"><button data-lang="it">IT</button><button data-lang="en">EN</button></div>
 </header>
 <div class="lab-banner" id="lab-banner" hidden></div>
@@ -896,6 +896,14 @@ setInterval(refresh, 5000);
 setInterval(refreshGuard, 30000);
 setInterval(refreshFixes, 30000);
 setInterval(refreshConnection, 2500);
+
+// This installation's title and logo (Site:Title, Site:LogoFile): the product's own when not set.
+fetch("brand").then(r => r.ok ? r.json() : null).then(b => {
+  if (!b || !b.title) return;
+  document.getElementById("brand-title").textContent = b.title;
+  document.title = b.title;
+  document.getElementById("brand-logo").alt = b.title;
+}).catch(() => {});
 </script>
 </body>
 </html>

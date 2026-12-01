@@ -28,6 +28,9 @@
 # written to /etc/xrcopilotlab-intrusion-mcp/site.env, kept by later runs that give none (remove the file to forget it).
 #   PUBLIC_URL      the address XRCopilotLab uses, on the customer's domain, published by their nginx with TLS
 #                   (https://guardiano.cliente.it/intrusion-mcp); without it, a test tunnel or none.
+#   SITE_TITLE      the monitoring page's title (default: Hevolus Intrusion MCP), at most 60 characters
+#   SITE_LOGO       an image file (svg, png, webp, jpg) for the page's logo: copied to /etc/xrcopilotlab-intrusion-mcp/
+#   Each is kept by later runs that do not give it.
 # The server's place on the map is found automatically from its public IP (geolocated); nothing to configure.
 set -euo pipefail
 
@@ -141,14 +144,33 @@ fi
 
 # The public address for XRCopilotLab (Connection:PublicUrl), checked before the file is written. The server's place
 # on the map is found automatically from its public IP, so there is nothing to set for it.
+# Replaces the line of $ETC_DIR/site.env that starts with the prefix, keeping the others.
+set_site_line() {
+  touch "$ETC_DIR/site.env"
+  ( umask 027 && { grep -v "^$1" "$ETC_DIR/site.env" || true; printf '%s\n' "$2"; } > "$ETC_DIR/site.env.tmp" )
+  chgrp "$USER_NAME" "$ETC_DIR/site.env.tmp" && mv -f "$ETC_DIR/site.env.tmp" "$ETC_DIR/site.env"
+}
 if [[ -n "${PUBLIC_URL:-}" ]]; then
   [[ "$PUBLIC_URL" =~ ^https://[^[:space:]]+$ ]] || { echo "PUBLIC_URL must be https://…" >&2; exit 2; }
-  ( umask 027 && printf 'Connection__PublicUrl=%s\n' "${PUBLIC_URL%/}" > "$ETC_DIR/site.env.tmp" )
-  chgrp "$USER_NAME" "$ETC_DIR/site.env.tmp" && mv -f "$ETC_DIR/site.env.tmp" "$ETC_DIR/site.env"
+  set_site_line 'Connection__PublicUrl=' "Connection__PublicUrl=${PUBLIC_URL%/}"
   echo "public URL: ${PUBLIC_URL%/}"
-elif [[ -f "$ETC_DIR/site.env" ]]; then
-  echo "public URL: kept $ETC_DIR/site.env"
 fi
+# The page's title and logo for this installation; without them, the product's own.
+if [[ -n "${SITE_TITLE:-}" ]]; then
+  [[ ${#SITE_TITLE} -le 60 && "$SITE_TITLE" != *$'\n'* ]] || { echo "SITE_TITLE: one line, at most 60 characters" >&2; exit 2; }
+  set_site_line 'Site__Title=' "Site__Title=$SITE_TITLE"
+  echo "page title: $SITE_TITLE"
+fi
+if [[ -n "${SITE_LOGO:-}" ]]; then
+  [[ -f "$SITE_LOGO" ]] || { echo "SITE_LOGO: $SITE_LOGO not found" >&2; exit 2; }
+  ext="${SITE_LOGO##*.}"; ext="${ext,,}"
+  [[ "$ext" =~ ^(svg|png|webp|jpg|jpeg)$ ]] || { echo "SITE_LOGO must be svg, png, webp or jpg" >&2; exit 2; }
+  rm -f "$ETC_DIR"/logo.*
+  install -m 0640 -g "$USER_NAME" "$SITE_LOGO" "$ETC_DIR/logo.$ext"
+  set_site_line 'Site__LogoFile=' "Site__LogoFile=$ETC_DIR/logo.$ext"
+  echo "page logo: $ETC_DIR/logo.$ext"
+fi
+[[ -f "$ETC_DIR/site.env" ]] && echo "site settings: $ETC_DIR/site.env"
 
 [[ $DASHBOARD -eq 1 ]] && dashboard_setup
 
