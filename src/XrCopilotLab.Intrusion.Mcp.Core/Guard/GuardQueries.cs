@@ -70,6 +70,10 @@ public sealed record GuardianStatus(string Name, string Role, string Status, boo
 public sealed record GuardiansResult(string Host, bool Simulated, DateTimeOffset Now, SiteLocation Site, ConnectionInfo Connection, IReadOnlyList<GuardianStatus> Guardians,
     IReadOnlyList<ListeningPort> Listening, SshFacts? Ssh, LabFacts? Lab = null);
 
+/// <summary>What the page's public map tab needs about the server itself, and nothing more: its name, its place on the
+/// map and whether it is the lab's test server. The guardians, the ports and the connection stay in <see cref="GuardiansResult"/>.</summary>
+public sealed record SiteResult(string Host, bool Simulated, SiteLocation Site, bool Lab);
+
 /// <summary>
 /// One VPN user as the page and the agents see it: where it last connected from (<c>Location</c>, geolocated) and
 /// whether that country is one the customer's people are expected in (<c>Policy:AllowedCountries</c>). <c>LabDemo</c>: a
@@ -146,6 +150,8 @@ public sealed class GuardQueries(IHostInspector inspector, IntrusionQueries intr
         ["egress-ip"] = "IP blocklist (Spamhaus DROP, Feodo) for traffic leaving through the VPN; watching only until the blocking fix is approved.",
         ["wireguard"] = "The customer's VPN: their people and sites reach the internal network with a key per device; it does not answer anyone else.",
     };
+
+    public SiteResult Site(DateTimeOffset now) => new(intrusions.Host, intrusions.Simulated, site.Current, inspector.Inspect(now).Lab is not null);
 
     public GuardiansResult Guardians(DateTimeOffset now)
     {

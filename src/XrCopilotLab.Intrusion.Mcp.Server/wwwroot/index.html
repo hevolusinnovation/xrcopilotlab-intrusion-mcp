@@ -28,6 +28,10 @@ body { display: flex; flex-direction: column; }
 .view { display: none; flex: 1; min-height: 0; }
 body.page-mappa .view-mappa, body.page-dasistemare .view-dasistemare, body.page-stato .view-stato { display: flex; flex-direction: column; }
 .view-dasistemare, .view-stato { overflow-y: auto; }
+/* Le schede riservate senza login: al loro posto, il riquadro che lo chiede. La Mappa resta pubblica. */
+.view-locked { display: none; flex: 1; }
+body.locked.page-dasistemare .view-dasistemare, body.locked.page-stato .view-stato { display: none; }
+body.locked.page-dasistemare .view-locked, body.locked.page-stato .view-locked { display: block; }
 .page-pad { padding: 16px; width: 100%; max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
 .advice-intro { background: rgba(74,163,255,.08); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; padding: 10px 12px; font-size: 13px; }
@@ -221,6 +225,17 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
   </div>
 </section>
 
+<!-- Senza login: «Da sistemare» e «Stato server» chiedono utente e password (nginx); la Mappa no -->
+<section class="view-locked">
+  <div class="page-pad">
+    <div class="card">
+      <h2 data-i18n="lockedTitle">Accesso riservato</h2>
+      <p style="font-size:13px;margin:8px 0 12px" data-i18n="lockedText">La mappa e gli attacchi ricevuti sono pubblici. I consigli del SOC e lo stato del server sono riservati: servono l'utente e la password della pagina.</p>
+      <button class="btn" type="button" id="locked-go" data-i18n="lockedGo">Accedi</button>
+    </div>
+  </div>
+</section>
+
 <div class="login" id="login">
   <form id="login-form">
     <b data-i18n="loginTitle">Chiave di accesso</b>
@@ -351,6 +366,8 @@ const UI = {
     thSeverity: "Gravità", thAddress: "Indirizzo", thCity: "Città", thType: "Tipo di attacco", thAttempts: "Tentativi",
     thBlocks: "Blocchi", thBanned: "Bannato", thLast: "Ultimo evento", waiting: "In attesa dei dati…",
     loginTitle: "Chiave di accesso", loginKey: "chiave API", loginGo: "Entra",
+    lockedTitle: "Accesso riservato", lockedGo: "Accedi",
+    lockedText: "La mappa e gli attacchi ricevuti sono pubblici. I consigli del SOC e lo stato del server sono riservati: servono l'utente e la password della pagina.",
     loginText: "Questa pagina non è dietro il proxy del server: inserisci la chiave API (X-API-Key). Resta in questa scheda del browser e si cancella alla chiusura.",
     noKey: "chiave mancante", attempts: (n) => `${n} tentativi`, severity: "gravità", bannedBy: "bannato da fail2ban", yes: "sì",
     noAttacks: "Nessun attacco nel periodo.",
@@ -413,6 +430,8 @@ const UI = {
     thSeverity: "Severity", thAddress: "Address", thCity: "City", thType: "Attack type", thAttempts: "Attempts",
     thBlocks: "Blocks", thBanned: "Banned", thLast: "Last event", waiting: "Waiting for data…",
     loginTitle: "Access key", loginKey: "API key", loginGo: "Enter",
+    lockedTitle: "Reserved access", lockedGo: "Log in",
+    lockedText: "The map and the attacks received are public. The SOC advice and the host status are reserved: they need the page's user and password.",
     loginText: "This page is not behind the host's proxy: enter the API key (X-API-Key). It stays in this browser tab and is cleared when you close it.",
     noKey: "missing key", attempts: (n) => `${n} attempts`, severity: "severity", bannedBy: "banned by fail2ban", yes: "yes",
     noAttacks: "No attacks in the period.",
@@ -469,10 +488,16 @@ const types = (list) => (list || []).map(x => pick(TYPES_)[x] || x).join(", ");
 const sev = (s) => pick(SEVERITY_)[s] || s;
 
 // Behind the package's nginx the key is added by the proxy; opened directly, the page asks for it once per tab.
+// The same nginx serves the Mappa tab to anyone and asks a user and password (HTTP Basic: the browser's own dialog, the
+// page never sees them) for what the other two tabs read. `guard` says where that login stands: idle (not asked yet: the
+// map never asks), open (given, or not needed), denied (refused or cancelled: asked again only on «Accedi» or a tab click).
+const LOGIN = Symbol("login");
+let guard = "idle";
 let key = null;
 try { key = sessionStorage.getItem("xrc-key"); } catch { }
 async function api(route) {
   const r = await fetch("api/" + route, { headers: key ? { "X-API-Key": key } : {} });
+  if (r.status === 401 && /^basic/i.test(r.headers.get("WWW-Authenticate") || "")) throw LOGIN;
   if (r.status === 401) { $("login").classList.add("on"); throw t("noKey"); }
   if (!r.ok) throw r.status;
   return r.json();
@@ -482,7 +507,7 @@ $("login-form").addEventListener("submit", (e) => {
   key = $("key").value.trim();
   try { sessionStorage.setItem("xrc-key", key); } catch { }
   $("login").classList.remove("on");
-  refresh(); refreshGuard();
+  refresh(); refreshSite(); refreshGuard(!document.body.classList.contains("page-mappa"));
 });
 
 const map = L.map("map", { worldCopyJump: true, minZoom: 2, maxZoom: 7 }).setView([35, 25], 2);
@@ -607,7 +632,8 @@ function statFlag(flagId, cardId, on, label) {
   card.onclick = on ? () => setView("stato") : null;
 }
 
-function drawGuardians(g) {
+// The server itself, for the public Mappa tab (/api/site): its name, its place on the map, the lab's banner.
+function drawSite(g) {
   const place = g.site && (g.site.city || g.site.country) ? [g.site.city, g.site.country].filter(Boolean).join(", ") : "";
   $("host").textContent = t("hostLine", g.host, place ? " · " + place : "");
   $("simulated").hidden = !g.simulated;
@@ -620,6 +646,8 @@ function drawGuardians(g) {
   // Only the lab's image carries the marker: a real host, in a container or not, never shows this.
   $("lab-banner").hidden = !g.lab;
   if (g.lab) $("lab-banner").innerHTML = t("lab");
+}
+function drawGuardians(g) {
   $("guardians").innerHTML = (g.guardians || []).map(x => `
     <div class="guardian" title="${esc(x.role)}${x.note ? " — " + esc(x.note) : ""}">
       <b><i class="light ${esc(x.status)}"></i>${esc(pick(GUARDIANS_)[x.name] || x.name)}</b>
@@ -711,6 +739,7 @@ function renderConnection(c, tn) {
   box.innerHTML = staticView(c);
 }
 async function refreshConnection() {
+  if (guard !== "open") return;   // the Dev Tunnel controls and the test key are behind the login too
   const tn = await fetch("api/tunnel/status").then(r => r.ok ? r.json() : null).catch(() => null);
   if (tn && tn.phase === "online" && tunnelKey === null) {
     const k = await fetch("api/tunnel/key").then(r => r.ok ? r.json() : null).catch(() => null);
@@ -848,10 +877,10 @@ async function refresh() {
   }
 }
 
-// Proposals and advice (/api/fixes) live in the protected tab only: asked while that tab is open, never from Mappa
-// or the wall mode (?view=map), so the public view makes no such request.
+// Proposals and advice (/api/fixes) live in the protected tab only: asked while that tab is open and the login is,
+// never from Mappa or the wall mode (?view=map), so the public view makes no such request and opens no login dialog.
 async function refreshFixes() {
-  if (!document.body.classList.contains("page-dasistemare") || document.body.classList.contains("map-only")) return;
+  if (guard !== "open" || !document.body.classList.contains("page-dasistemare") || document.body.classList.contains("map-only")) return;
   try { last.a = await api("fixes"); drawAdvice(last.a); } catch { }
 }
 
@@ -865,14 +894,29 @@ function drawEgress(list) {
     </div>`).join("") : `<span class="muted">${t("egressNone")}</span>`;
 }
 
-async function refreshGuard() {
+// A collector has no /api/site (it runs elsewhere): the name then comes with the first guardians answer, if any.
+async function refreshSite() {
+  try { last.site = await api("site"); drawSite(last.site); } catch { }
+}
+
+// What «Da sistemare» and «Stato server» show. `ask`: one of those tabs was opened, or «Accedi» clicked: only then may
+// the browser ask for the user and password. The timer never asks: it only keeps fresh what a login already opened.
+async function refreshGuard(ask) {
+  if (guard !== "open" && !ask) return;
   try {
-    api("egress?hours=24&top=20").then(e => { last.e = e; drawEgress(e); }).catch(() => { });
-    const [g, p, v] = await Promise.all([api("guardians"), api("posture"), api("vpn").catch(() => ({ installed: false }))]);
+    const g = await api("guardians");   // alone first: one login dialog, not four
+    const [p, v] = await Promise.all([api("posture"), api("vpn").catch(() => ({ installed: false }))]);
+    guard = "open";
+    document.body.classList.remove("locked");
     Object.assign(last, { g, p, v });
     drawGuardians(g); drawFindings(p); drawVpn(v);
-  } catch { }
+    api("egress?hours=24&top=20").then(e => { last.e = e; drawEgress(e); }).catch(() => { });
+    refreshFixes();
+  } catch (e) {
+    if (e === LOGIN) { guard = "denied"; document.body.classList.add("locked"); }
+  }
 }
+$("locked-go").addEventListener("click", () => refreshGuard(true));
 
 // The language: the static text by its data-i18n key, the rest drawn again from the last data.
 const last = {};
@@ -887,6 +931,7 @@ document.querySelectorAll("#langtog button").forEach(b => b.addEventListener("cl
   try { localStorage.setItem("lang", lang); } catch { }
   applyLang();
   refresh();
+  if (last.site) drawSite(last.site);
   if (last.g) { drawGuardians(last.g); drawFindings(last.p); drawVpn(last.v); }
   if (last.e) drawEgress(last.e);
   if (last.a) drawAdvice(last.a);
@@ -896,7 +941,8 @@ applyLang();
 
 // Le tre schede: Mappa · Da sistemare · Stato server. Una classe sul body mostra la vista attiva; i dati girano
 // comunque sui timer, quindi cambiare scheda è immediato. Link diretti via hash (#mappa, #dasistemare, #stato);
-// ?view=map (modalità muro) resta e ha la precedenza, forzando Mappa senza le schede.
+// ?view=map (modalità muro) resta e ha la precedenza, forzando Mappa senza le schede. La Mappa è pubblica; aprire una
+// delle altre due schede è ciò che fa chiedere utente e password (refreshGuard(true)).
 const VIEWS = ["mappa", "dasistemare", "stato"];
 function setView(v) {
   if (!VIEWS.includes(v)) v = "mappa";
@@ -906,17 +952,19 @@ function setView(v) {
   if (v === "mappa") setTimeout(() => map.invalidateSize(), 0);   // la mappa, costruita mentre era nascosta, va ridimensionata
   if (v === "dasistemare") refreshFixes();
   if (location.hash.slice(1) !== v) { try { history.replaceState(null, "", "#" + v); } catch { } }
+  if (v !== "mappa") refreshGuard(true);
 }
 document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => setView(b.dataset.view)));
 window.addEventListener("hashchange", () => setView(location.hash.slice(1)));
 setView(document.body.classList.contains("map-only") ? "mappa" : (location.hash.slice(1) || "mappa"));
 
 $("hours").addEventListener("change", refresh);
-refreshGuard().then(refresh);
-refreshConnection();
+refresh();
+refreshSite();
 setInterval(refresh, 5000);
-setInterval(refreshGuard, 30000);
+setInterval(() => refreshGuard(false), 30000);
 setInterval(refreshFixes, 30000);
+setInterval(refreshSite, 30000);
 setInterval(refreshConnection, 2500);
 
 // This installation's title and logo (Site:Title, Site:LogoFile): the product's own when not set.

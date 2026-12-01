@@ -9,7 +9,9 @@
 #                          client such as Claude Desktop); only its hash is stored, kept in the volume like the first.
 #                          Proposing changes nothing: a person decides with xrc-remediate inside the container.
 #   PUBLIC_URL             https://… the address XRCopilotLab uses, on the customer's domain
-#   DASHBOARD_PASSWORD     the page's password on the first start (default: generated, printed once in docker logs)
+#   DASHBOARD_USER, DASHBOARD_PASSWORD   the user (default admin) and password of the page's protected tabs; the map
+#                          is public. Given: the ones in use, applied at every start. No password: generated at the
+#                          first start and printed once in docker logs
 #   DASHBOARD_ALLOW, DASHBOARD_PORT   who may open the page, and its port (see dashboard.sh)
 #   VPN_ENDPOINT, VPN_SUBNET, VPN_SUBNET6, VPN_PORT, VPN_LAN, VPN_DNS   the VPN's settings (see guardians.sh)
 #   /var/log/host          the host's /var/log, read-only (compose.yml): the toolkit and fail2ban read the host's SSH and

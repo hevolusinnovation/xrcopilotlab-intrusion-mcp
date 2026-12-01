@@ -43,6 +43,9 @@ services:
       # The propose key (role propose: an MCP client such as Claude Desktop may propose fixes; a person decides on lab-01
       # with xrc-remediate). Only its hash is stored, by xrc-docker-start as on a real host in Docker.
       INTRUSION_MCP_PROPOSE_KEY: ${LAB_PROPOSE_KEY:-}
+      # The user and password of the page's protected tabs (Da sistemare, Stato server); the Mappa tab is public.
+      DASHBOARD_USER: ${DASHBOARD_USER:-admin}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?set DASHBOARD_PASSWORD in lab/.env (make lab-up adds it)}
       # Set: the package says https://<domain> is XRCopilotLab's address (Connection:PublicUrl).
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-}
       # The VPN's public address in the lab (the attacker's "internet" side).

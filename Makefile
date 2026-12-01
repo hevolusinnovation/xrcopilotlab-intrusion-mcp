@@ -91,14 +91,18 @@ key:
 # The lab key lives in lab/.env (git-ignored), created on the first run; the console sends it, the server keeps its hash.
 lab/.env:
 	@sed -e "s/^LAB_API_KEY=.*/LAB_API_KEY=lab-key-$$(openssl rand -hex 24)/" -e "s/^PROD_API_KEY=.*/PROD_API_KEY=$$(openssl rand -hex 32)/" \
-	  -e "s/^LAB_PROPOSE_KEY=.*/LAB_PROPOSE_KEY=lab-propose-$$(openssl rand -hex 24)/" lab/.env.example > $@
+	  -e "s/^LAB_PROPOSE_KEY=.*/LAB_PROPOSE_KEY=lab-propose-$$(openssl rand -hex 24)/" \
+	  -e "s/^DASHBOARD_PASSWORD=.*/DASHBOARD_PASSWORD=$$(openssl rand -hex 10)/" lab/.env.example > $@
 	@echo "created lab/.env with new keys (PUBLIC_DOMAIN empty: Dev Tunnel, test key shown on the page)"
 
-# A lab/.env made before the propose key existed gets one, once; everything else in it is kept.
+# A lab/.env made before the propose key or the page's login existed gets them, once; everything else in it is kept.
 lab-env: lab/.env
 	@grep -q '^LAB_PROPOSE_KEY=.' lab/.env || { grep -v '^LAB_PROPOSE_KEY=' lab/.env > lab/.env.tmp; \
 	  printf 'LAB_PROPOSE_KEY=lab-propose-%s\n' "$$(openssl rand -hex 24)" >> lab/.env.tmp; \
 	  mv -f lab/.env.tmp lab/.env; echo "added LAB_PROPOSE_KEY to lab/.env"; }
+	@grep -q '^DASHBOARD_USER=' lab/.env || printf '\nDASHBOARD_USER=admin\n' >> lab/.env
+	@grep -q '^DASHBOARD_PASSWORD=.' lab/.env || { sed -i.bak '/^DASHBOARD_PASSWORD=$$/d' lab/.env && rm -f lab/.env.bak \
+	  && printf 'DASHBOARD_PASSWORD=%s\n' "$$(openssl rand -hex 10)" >> lab/.env; echo "added DASHBOARD_PASSWORD to lab/.env"; }
 
 up: lab-up
 down: lab-down
@@ -108,7 +112,8 @@ lab-build: lab-env
 
 lab-up: lab-env
 	$(LAB) up -d --build
-	@echo "console (attacchi): http://localhost:8090 · pagina del server (mappa + Dev Tunnel + URL/chiave): http://localhost:8089"
+	@echo "console (attacchi): http://localhost:8090 · pagina del server: http://localhost:8089 (mappa pubblica)"
+	@echo "schede «Da sistemare» e «Stato server»: utente $$(sed -n 's/^DASHBOARD_USER=//p' lab/.env)  password $$(sed -n 's/^DASHBOARD_PASSWORD=//p' lab/.env)  (lab/.env)"
 
 # Keeps the Dev Tunnels login and the tunnel id (volume tunnel-login): the public address stays the same.
 lab-down: lab/.env

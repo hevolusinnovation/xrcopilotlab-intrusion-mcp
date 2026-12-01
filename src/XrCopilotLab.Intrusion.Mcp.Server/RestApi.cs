@@ -58,6 +58,10 @@ public static class RestApi
         // What follows is about the host this server runs on: a collector runs elsewhere and has none of it.
         if (collector) return;
 
+        // The server on the map: the only host fact the page's public tab reads (the package's nginx serves it, /api/summary
+        // and /api/banned without the page's user and password; everything else asks for them).
+        api.MapGet("/site", (GuardQueries g, TimeProvider clock) => g.Site(clock.GetUtcNow()));
+
         api.MapGet("/guardians", (GuardQueries g, TimeProvider clock) => g.Guardians(clock.GetUtcNow()));
 
         api.MapGet("/vpn", (GuardQueries g, TimeProvider clock) => g.Vpn(clock.GetUtcNow()));
