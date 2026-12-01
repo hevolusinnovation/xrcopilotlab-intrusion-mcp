@@ -189,6 +189,7 @@ public sealed class RemediateCommandTests : IDisposable
         Assert.Contains("--on-active=600", line);
         Assert.Contains(" --collect ", line);
         Assert.Contains("-/var/log/nginx", line);
+        Assert.Contains("-/run/nginx.pid", line); // nginx -t opens its pid file: /run is read-only in the sandbox
         Assert.Contains("-p PrivateNetwork=yes", line);
         Assert.Contains("-p Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin", line);
         Assert.Contains($"remediate rollback-due {LockoutId}", line);

@@ -647,7 +647,7 @@ audit (when installed) runs again, so posture and page catch up soon after.
 
 **What the executor never does:** run text it received; touch anything outside its catalogue; reach the network (it
 runs in a `systemd-run` sandbox with `PrivateNetwork=yes`, a read-only system and only `sshd_config.d`, nginx, the
-ModSecurity folder, `apt.conf.d`, the nginx and ModSecurity logs and its own state folder writable); install packages; edit the main
+ModSecurity folder, `apt.conf.d`, the nginx and ModSecurity logs, nginx's pid file (`nginx -t` opens it) and its own state folder writable); install packages; edit the main
 `sshd_config`; switch UFW on; act without a person (nothing starts it but `xrc-remediate`, and the rollback timer it
 arms itself and the boot unit, which can only put things back).
 
