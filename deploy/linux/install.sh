@@ -25,7 +25,8 @@
 #                and SOC analysts propose: only catalogue fixes, applied by fixed code, nothing applies a fix by itself
 #                (a boot-time unit only puts back the lockout fixes a reboot left on trial)
 #   --no-dashboard
-#                do not publish the monitoring page (dashboard.sh: nginx on port 8471, HTTPS, password, internal network only)
+#                do not publish the monitoring page (dashboard.sh: nginx on port 8471, HTTPS, internal network only; the map
+#                is public, the other tabs ask for DASHBOARD_USER and DASHBOARD_PASSWORD)
 # The server's public address for XRCopilotLab, optional, from the environment (sudo -E or VAR=… sudo ./install.sh):
 # written to /etc/xrcopilotlab-intrusion-mcp/site.env, kept by later runs that give none (remove the file to forget it).
 #   PUBLIC_URL      the address XRCopilotLab uses, on the customer's domain, published by their nginx with TLS
@@ -205,8 +206,9 @@ fi
 
 if [[ -n "${DASHBOARD_NEW_PASSWORD:-}" ]]; then
   echo
-  echo "Monitoring page: https://<this server>:$DASHBOARD_PORT  user: admin  password: $DASHBOARD_NEW_PASSWORD"
-  echo "The password is shown only now. To change it: sudo rm $DASHBOARD_DIR/htpasswd and run install.sh again."
+  echo "Monitoring page: https://<this server>:$DASHBOARD_PORT  (the map is public; the other tabs ask for these)"
+  echo "  user: $DASHBOARD_USER  password: $DASHBOARD_NEW_PASSWORD"
+  echo "The password is shown only now. To change it: DASHBOARD_USER=… DASHBOARD_PASSWORD=… sudo -E ./install.sh"
 fi
 [[ -n "$OLD_VERSION" ]] && { echo "upgraded to $NEW_VERSION"; exit 0; }
 cat <<'EOF'

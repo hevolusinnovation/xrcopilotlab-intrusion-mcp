@@ -36,9 +36,10 @@ server {
     }
 }
 
-# The monitoring page (map and attacks) for the Dev Tunnel's second port, from the tunnel container only. The tunnel
-# lets in only who logs in with Microsoft (the tunnel's owner and the owner's tenant): no password here. Read only:
-# the page's own key (written by install.sh) is added here, and only GET reaches the API.
+# The monitoring page for the Dev Tunnel's second port (and localhost:8089), from the tunnel container only. As on a
+# customer's server (dashboard.sh): the Mappa tab is public, the other tabs (the SOC advice, the host status, the Dev
+# Tunnel controls and the test key) ask for the user and password of lab/.env (DASHBOARD_USER, DASHBOARD_PASSWORD).
+# Read only: the page's own key (written by install.sh) is added here, and only GET reaches the API.
 server {
     listen 8093;
     server_name _;
@@ -57,11 +58,23 @@ server {
     location = /logo { proxy_pass http://127.0.0.1:8470; }
     location = /brand { proxy_pass http://127.0.0.1:8470; }
     location /vendor/ { proxy_pass http://127.0.0.1:8470; }
-    # The Dev Tunnel controls (Microsoft login, create, the test key) live on this page: driven through the lab's
-    # tunnel container. Lab only — a real server has no tunnel container, so these paths simply do not answer.
-    location /api/tunnel/ { proxy_pass http://10.77.0.30:8092/; }
+    # Public, read only: what the Mappa tab shows.
+    location ~ ^/api/(summary|banned|site)$ {
+        limit_except GET { deny all; }
+        include /etc/nginx/xrcopilotlab-dashboard/key.conf;
+        proxy_pass http://127.0.0.1:8470;
+    }
+    # The Dev Tunnel controls (Microsoft login, create, the test key) live on the Stato server tab: driven through the
+    # lab's tunnel container. Lab only — a real server has no tunnel container, so these paths simply do not answer.
+    location /api/tunnel/ {
+        auth_basic "Hevolus Intrusion MCP";
+        auth_basic_user_file /etc/nginx/xrcopilotlab-dashboard/htpasswd;
+        proxy_pass http://10.77.0.30:8092/;
+    }
     location /api/ {
         limit_except GET { deny all; }
+        auth_basic "Hevolus Intrusion MCP";
+        auth_basic_user_file /etc/nginx/xrcopilotlab-dashboard/htpasswd;
         include /etc/nginx/xrcopilotlab-dashboard/key.conf;
         proxy_pass http://127.0.0.1:8470;
     }

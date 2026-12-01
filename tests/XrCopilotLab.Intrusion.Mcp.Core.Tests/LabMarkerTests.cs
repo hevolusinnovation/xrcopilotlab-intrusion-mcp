@@ -39,6 +39,7 @@ public class LabMarkerTests
         var queries = Queries(new MarkedInspector(lab));
 
         Assert.Equal(lab, queries.Guardians(Now).Lab);
+        Assert.True(queries.Site(Now).Lab);   // the public map tab says it too, without the lab's details
         var vpn = queries.Vpn(Now);
         Assert.True(vpn.Peers.Single(p => p.Name == "anna-portatile").LabDemo);
         Assert.False(vpn.Peers.Single(p => p.Name == "mario-telefono").LabDemo);
@@ -58,6 +59,7 @@ public class LabMarkerTests
         var queries = Queries(new SimulatedHostInspector());
 
         Assert.Null(queries.Guardians(Now).Lab);
+        Assert.False(queries.Site(Now).Lab);
         Assert.DoesNotContain(queries.Vpn(Now).Peers, p => p.LabDemo);
         Assert.DoesNotContain(queries.Posture(Now, new Period(Now.AddDays(-7), Now)).Findings, f => f.Id == "lab-image");
     }

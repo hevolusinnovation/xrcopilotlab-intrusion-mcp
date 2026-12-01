@@ -1,14 +1,19 @@
-# The monitoring page, published by nginx on its own port (8471), over HTTPS, with a password, to the internal network
-# only. Sourced by install.sh, as root. Idempotent: the certificate, the password and the page's key are made once and
+# The monitoring page, published by nginx on its own port (8471), over HTTPS, to the internal network only. The Mappa
+# tab (the map and the attacks received) is public: no login. The other tabs (the SOC advice, the host status) ask for a
+# user and a password. Sourced by install.sh, as root. Idempotent: the certificate and the page's key are made once and
 # kept; the nginx site is rewritten on every run.
 #   DASHBOARD_PORT      the port (default 8471): not 80 or 443, so the customer's sites are not touched
 #   DASHBOARD_ALLOW     who may open it (default: loopback and the private ranges); space-separated addresses or networks
-#   DASHBOARD_PASSWORD  the password of the user "admin" on the first install (default: generated and printed once)
+#   DASHBOARD_USER      the user of the protected tabs (default admin)
+#   DASHBOARD_PASSWORD  its password. Given (the environment, or the container's .env): it is the one in use, written
+#                       again on every run, so changing it there changes it. Not given: generated on the first install
+#                       and printed once.
 # The page reads the package's API through this site, which adds a key of its own (Id "dashboard"): the browser never
 # sees a key, and the key XRCopilotLab uses is not shared with the page.
 
 DASHBOARD_PORT="${DASHBOARD_PORT:-8471}"
 DASHBOARD_ALLOW="${DASHBOARD_ALLOW:-127.0.0.1 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7}"
+DASHBOARD_USER="${DASHBOARD_USER:-admin}"
 DASHBOARD_DIR=/etc/nginx/xrcopilotlab-dashboard
 DASHBOARD_ENV=/etc/xrcopilotlab-intrusion-mcp/dashboard.env
 DASHBOARD_SITE=xrcopilotlab-dashboard
@@ -37,10 +42,14 @@ dashboard_setup() {
     chmod 0600 "$DASHBOARD_DIR/tls.key"
   fi
 
-  # The password of "admin", hashed (apr1, as nginx reads it). Shown once, never stored in clear.
-  if [[ ! -f "$DASHBOARD_DIR/htpasswd" ]]; then
+  # The user and password of the protected tabs, hashed (apr1, as nginx reads it): never stored in clear here. A
+  # password given in the environment is the one in use; without one, the file is made once with a generated password.
+  if [[ ! "$DASHBOARD_USER" =~ ^[A-Za-z0-9._@-]+$ ]]; then
+    echo "dashboard: DASHBOARD_USER may hold only letters, digits and . _ @ -" >&2; return 1
+  fi
+  if [[ -n "${DASHBOARD_PASSWORD:-}" || ! -f "$DASHBOARD_DIR/htpasswd" ]]; then
     local password="${DASHBOARD_PASSWORD:-$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)}"
-    printf 'admin:%s\n' "$(openssl passwd -apr1 "$password")" > "$DASHBOARD_DIR/htpasswd"
+    printf '%s:%s\n' "$DASHBOARD_USER" "$(printf '%s' "$password" | openssl passwd -apr1 -stdin)" > "$DASHBOARD_DIR/htpasswd"
     [[ -n "${DASHBOARD_PASSWORD:-}" ]] || DASHBOARD_NEW_PASSWORD="$password"
   fi
   chgrp www-data "$DASHBOARD_DIR" "$DASHBOARD_DIR/htpasswd" 2>/dev/null && chmod 0640 "$DASHBOARD_DIR/htpasswd"
@@ -59,7 +68,8 @@ dashboard_setup() {
   local site=/etc/nginx/sites-available/$DASHBOARD_SITE
   [[ -d /etc/nginx/sites-available ]] || site=/etc/nginx/conf.d/$DASHBOARD_SITE.conf
   cat > "$site" <<SITE
-# Written by xrcopilotlab-intrusion-mcp (install.sh): the monitoring page, read-only, internal network only.
+# Written by xrcopilotlab-intrusion-mcp (install.sh): the monitoring page, read-only, internal network only. The map
+# tab is public; the SOC advice and the host status ask for the user and password of htpasswd.
 server {
     listen $DASHBOARD_PORT ssl;
     listen [::]:$DASHBOARD_PORT ssl;
@@ -71,8 +81,6 @@ server {
     access_log /var/log/nginx/xrcopilotlab-dashboard.log;
 
 $allow    deny all;
-    auth_basic "Guardiano di rete";
-    auth_basic_user_file $DASHBOARD_DIR/htpasswd;
 
     # The WAF watches the customer's sites, not the package's own page and API: otherwise its polling and XRCopilotLab's
     # calls would be inspected by the CRS and fill the audit log the package itself reads.
@@ -88,9 +96,18 @@ $allow    deny all;
     location = /logo { proxy_pass http://127.0.0.1:8470; }
     location = /brand { proxy_pass http://127.0.0.1:8470; }
     location /vendor/ { proxy_pass http://127.0.0.1:8470; }
-    # Read routes only: GET, and never /mcp.
+    # Public, read only: what the Mappa tab shows (the attacks received, who is banned, the server's place on the map).
+    location ~ ^/api/(summary|banned|site)\$ {
+        limit_except GET { deny all; }
+        include $DASHBOARD_DIR/key.conf;
+        proxy_pass http://127.0.0.1:8470;
+    }
+    # Everything else the page reads (the SOC advice, the guardians, the posture, the VPN): user and password. GET only,
+    # and never /mcp.
     location /api/ {
         limit_except GET { deny all; }
+        auth_basic "Hevolus Intrusion MCP";
+        auth_basic_user_file $DASHBOARD_DIR/htpasswd;
         include $DASHBOARD_DIR/key.conf;
         proxy_pass http://127.0.0.1:8470;
     }
@@ -104,7 +121,7 @@ SITE
     nginx -t 2>&1 | tail -3 >&2
     return 1
   fi
-  echo "dashboard: https://$(hostname -I 2>/dev/null | awk '{print $1}'):$DASHBOARD_PORT (user admin)"
+  echo "dashboard: https://$(hostname -I 2>/dev/null | awk '{print $1}'):$DASHBOARD_PORT (map: public; other tabs: user $(cut -d: -f1 "$DASHBOARD_DIR/htpasswd"))"
 }
 
 dashboard_start() {
