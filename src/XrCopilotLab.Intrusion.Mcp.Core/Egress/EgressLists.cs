@@ -20,9 +20,14 @@ public static class EgressLists
     public const string TestNet = "192.0.2.1/32";
 
     private static readonly Regex DomainPattern = new(
-        @"^[a-z0-9_]([a-z0-9_-]{0,62}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,62}[a-z0-9_])?)+$", RegexOptions.CultureInvariant);
+        @"^[a-z0-9_]([a-z0-9_-]{0,62}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,62}[a-z0-9_])?)+\z", RegexOptions.CultureInvariant);
 
-    private static readonly Regex SetNamePattern = new(@"^[A-Za-z0-9_-]{1,31}$", RegexOptions.CultureInvariant);
+    private static readonly string[] ReservedV4 =
+        ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3"];
+
+    private static readonly string[] ReservedV6 = ["::/8", "fc00::/7", "fe80::/10", "ff00::/8"];
+
+    private static readonly Regex SetNamePattern = new(@"^[A-Za-z0-9_-]{1,31}\z", RegexOptions.CultureInvariant);
 
     /// <summary>The operator's allow list: domains (and everything below them) and networks never blocked.</summary>
     public sealed record Allow(IReadOnlyList<string> Domains, IReadOnlyList<string> Nets);
@@ -31,8 +36,11 @@ public static class EgressLists
     public static string? NormalizeDomain(string? name)
     {
         if (string.IsNullOrEmpty(name)) return null;
-        foreach (var c in name) if (c > 127) return null;
-        var d = name.ToLowerInvariant().TrimEnd('.');
+        // Printable ASCII only: no control characters, spaces or non-ASCII ever reach the zone file.
+        foreach (var c in name) if (c < 0x21 || c > 0x7e) return null;
+        // Exactly one trailing dot (the FQDN form) is accepted; "a.com.." is not a domain.
+        var d = name.ToLowerInvariant();
+        if (d.EndsWith('.')) d = d[..^1];
         return d.Length <= 253 && DomainPattern.IsMatch(d) ? d : null;
     }
 
@@ -113,14 +121,24 @@ public static class EgressLists
     }
 
     /// <summary>Valid, unique networks of one family, minus those fully inside an allowed network of that family.</summary>
-    public static IReadOnlyList<string> FilterNets(IEnumerable<string> nets, Allow allow, bool v6)
+    /// <remarks>
+    /// Blocklist hygiene: prefixes shorter than /8 (v4) or /16 (v6), anything overlapping private, loopback, link-local,
+    /// CGNAT, multicast or reserved space, and any network containing <paramref name="protect"/> (the block-page address)
+    /// are dropped: a hostile or broken list must never blackhole the VPN's own traffic, DNS included.
+    /// </remarks>
+    public static IReadOnlyList<string> FilterNets(IEnumerable<string> nets, Allow allow, bool v6, string? protect = null)
     {
+        var reserved = (v6 ? ReservedV6 : ReservedV4).Select(r => Net.TryParse(r)!).ToList();
+        var guard = Net.TryParse(protect);
         var allowed = allow.Nets.Select(n => Net.TryParse(n)).Where(n => n is not null).Select(n => n!).ToList();
         var result = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var raw in nets)
         {
             var n = Net.TryParse(raw);
             if (n is null || n.IsV6 != v6) continue;
+            if (n.Prefix < (v6 ? 16 : 8)) continue;
+            if (reserved.Any(r => r.Contains(n) || n.Contains(r))) continue;
+            if (guard is not null && guard.IsV6 == v6 && n.Contains(guard)) continue;
             if (allowed.Any(a => a.Contains(n))) continue;
             result.Add(n.ToString());
         }
@@ -157,14 +175,14 @@ public static class EgressLists
     /// An <c>ipset restore</c> script that fills <c>&lt;set&gt;-new</c> (the caller swaps it in, so the live set is never
     /// empty). The IPv4 script always contains the TEST-NET address.
     /// </summary>
-    public static string BuildIpsetRestore(string set, IReadOnlyList<string> nets, Allow allow, bool v6)
+    public static string BuildIpsetRestore(string set, IReadOnlyList<string> nets, Allow allow, bool v6, string? protect = null)
     {
         if (!SetNamePattern.IsMatch(set)) throw new ArgumentException("nome del set non valido", nameof(set));
         var name = set + "-new";
         var sb = new StringBuilder();
         sb.Append($"create {name} hash:net family {(v6 ? "inet6" : "inet")} maxelem 262144 -exist\n");
         sb.Append($"flush {name}\n");
-        var all = FilterNets(nets, allow, v6).ToList();
+        var all = FilterNets(nets, allow, v6, protect).ToList();
         if (!v6 && !all.Contains(TestNet)) all.Add(TestNet);
         foreach (var n in all.Distinct().OrderBy(x => x, StringComparer.Ordinal)) sb.Append($"add {name} {n}\n");
         return sb.ToString();
@@ -176,10 +194,13 @@ public static class EgressLists
         public static Net? TryParse(string? text)
         {
             if (string.IsNullOrEmpty(text)) return null;
+            foreach (var ch in text) if (ch < 0x21 || ch > 0x7e) return null;
             var slash = text.IndexOf('/');
             var addrText = slash < 0 ? text : text[..slash];
             if (!IPAddress.TryParse(addrText, out var ip) || addrText.Any(c => c is ' ' or '%')) return null;
             if (ip.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)) return null;
+            // IPv4-mapped IPv6 is dropped, not converted: it would otherwise sit in the v6 set as a bogus network.
+            if (ip.IsIPv4MappedToIPv6) return null;
             // "1.2" or "1" parse as IPv4 in .NET: require the dotted quad.
             if (ip.AddressFamily == AddressFamily.InterNetwork && addrText.Count(c => c == '.') != 3) return null;
             var v6 = ip.AddressFamily == AddressFamily.InterNetworkV6;

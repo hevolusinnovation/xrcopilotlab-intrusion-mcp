@@ -43,8 +43,8 @@ public static class EgressCommand
 
             var domains = EgressLists.FilterDomains(EgressLists.ParseRpzDomains(domainLines), allow);
             var nets = EgressLists.ParseNetworks(netLines);
-            var nets4 = EgressLists.FilterNets(nets, allow, false);
-            var nets6 = EgressLists.FilterNets(nets, allow, true);
+            var nets4 = EgressLists.FilterNets(nets, allow, false, o.Block4);
+            var nets6 = EgressLists.FilterNets(nets, allow, true, o.Block6);
 
             if (domains.Count < o.MinDomains)
             {
@@ -59,11 +59,13 @@ public static class EgressCommand
 
             var serial = clock.GetUtcNow().ToUnixTimeSeconds();
             Directory.CreateDirectory(o.Out);
-            WriteAtomic(o.Out, "threats.rpz", EgressLists.BuildRpz(domains, allow, o.Block4, o.Block6, serial));
-            WriteAtomic(o.Out, "bad4.ipset", EgressLists.BuildIpsetRestore("xrc-egress-bad4", nets4, allow, false));
-            WriteAtomic(o.Out, "bad6.ipset", EgressLists.BuildIpsetRestore("xrc-egress-bad6", nets6, allow, true));
-            WriteAtomic(o.Out, "counts.json",
-                $"{{\"domains\":{domains.Count},\"nets4\":{nets4.Count},\"nets6\":{nets6.Count}}}\n");
+            WriteAll(o.Out,
+            [
+                ("threats.rpz", EgressLists.BuildRpz(domains, allow, o.Block4, o.Block6, serial)),
+                ("bad4.ipset", EgressLists.BuildIpsetRestore("xrc-egress-bad4", nets4, allow, false, o.Block4)),
+                ("bad6.ipset", EgressLists.BuildIpsetRestore("xrc-egress-bad6", nets6, allow, true, o.Block6)),
+                ("counts.json", $"{{\"domains\":{domains.Count},\"nets4\":{nets4.Count},\"nets6\":{nets6.Count}}}\n"),
+            ]);
             output.WriteLine($"Liste generate: {domains.Count} domini, {nets4.Count} reti IPv4, {nets6.Count} reti IPv6.");
             return 0;
         }
@@ -79,17 +81,29 @@ public static class EgressCommand
         }
     }
 
-    private static void WriteAtomic(string dir, string name, string content)
+    /// <summary>
+    /// All-or-nothing as far as a filesystem allows: every file is written to a temp name first and the targets are
+    /// checked, so a failure before the renames leaves the previous files untouched. The renames themselves are the
+    /// only step that is not transactional (a rename failing midway cannot be undone here).
+    /// </summary>
+    private static void WriteAll(string dir, (string Name, string Content)[] files)
     {
-        var tmp = Path.Combine(dir, $".{name}.{Guid.NewGuid():N}.tmp");
+        var temps = new List<(string Tmp, string Target)>();
         try
         {
-            File.WriteAllText(tmp, content, new UTF8Encoding(false));
-            File.Move(tmp, Path.Combine(dir, name), overwrite: true);
+            foreach (var (name, content) in files)
+            {
+                var target = Path.Combine(dir, name);
+                if (Directory.Exists(target)) throw new IOException($"{name} è una cartella");
+                var tmp = Path.Combine(dir, $".{name}.{Guid.NewGuid():N}.tmp");
+                temps.Add((tmp, target));
+                File.WriteAllText(tmp, content, new UTF8Encoding(false));
+            }
+            foreach (var (tmp, target) in temps) File.Move(tmp, target, overwrite: true);
         }
         finally
         {
-            if (File.Exists(tmp)) File.Delete(tmp);
+            foreach (var (tmp, _) in temps) if (File.Exists(tmp)) File.Delete(tmp);
         }
     }
 

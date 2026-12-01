@@ -63,4 +63,17 @@ public sealed class EgressCommandTests : IDisposable
 
     [Fact]
     public void UnknownVerbIsUsage() => Assert.Equal(2, EgressCommand.Run(["nope"], new StringWriter()));
+
+    [Fact]
+    public void Build_FailureLeavesExistingFilesAndNoTemps()
+    {
+        var outDir = Path.Combine(_dir, "out");
+        Directory.CreateDirectory(outDir);
+        File.WriteAllText(Path.Combine(outDir, "threats.rpz"), "OLD");
+        Directory.CreateDirectory(Path.Combine(outDir, "counts.json"));
+        Assert.Equal(1, EgressCommand.Run(Args(["--min-domains", "3", "--min-nets", "2"]), new StringWriter()));
+        Assert.Equal("OLD", File.ReadAllText(Path.Combine(outDir, "threats.rpz")));
+        Assert.False(File.Exists(Path.Combine(outDir, "bad4.ipset")));
+        Assert.Empty(Directory.GetFiles(outDir, ".*.tmp"));
+    }
 }
