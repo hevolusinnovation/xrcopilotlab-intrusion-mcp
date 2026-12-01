@@ -7,10 +7,17 @@ namespace XrCopilotLab.Intrusion.Mcp.Core.Analysis;
 
 /// <summary>
 /// Reads a period of events and says, per source address, what it did and how serious it is. Pure: the events, the
-/// ban state and the geolocation come in as data.
+/// ban state and the geolocation come in as data. The trusted sources (<see cref="TrustedNetworks"/>) are the host's
+/// own administrators: never attackers, campaign members or suspicious logins; what they did is
+/// <see cref="Queries.AdminActivity"/>.
 /// </summary>
-public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo)
+public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo, TrustedNetworks? trusted = null)
 {
+    private readonly TrustedNetworks _trusted = trusted ?? TrustedNetworks.None;
+
+    /// <summary>The address is one the administrators work from.</summary>
+    public bool IsTrusted(string ip) => _trusted.Contains(ip);
+
     /// <summary>
     /// Which (address, jail) pairs are banned at the end of <paramref name="history"/>: the last ban start not followed by an unban.
     /// Read over the whole history, not the period, since a recidive ban lasts a week.
@@ -28,18 +35,22 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo)
         return state.Where(kv => kv.Value is not null).Select(kv => (kv.Key.Item2, kv.Key.Item3, kv.Value!.Value)).OrderByDescending(b => b.Item3).ToList();
     }
 
-    /// <summary>Successful logins that a person should look at: after repeated failures, or from an unexpected country.</summary>
+    /// <summary>
+    /// Successful logins that a person should look at: with a password after repeated failures (someone guessed it), or
+    /// from an unexpected country. A key after failures is not a guess: the usual "wrong password, then the key". The
+    /// trusted sources are the administrators: never suspicious.
+    /// </summary>
     public IReadOnlyList<SuspiciousLogin> SuspiciousLogins(IReadOnlyList<LogEvent> period)
     {
         var failures = period.Where(e => e.Kind == LogEventKind.FailedLogin).GroupBy(e => e.SourceIp).ToDictionary(g => g.Key, g => g.Select(e => e.Time).ToList());
         var result = new List<SuspiciousLogin>();
-        foreach (var login in period.Where(e => e.Kind == LogEventKind.AcceptedLogin))
+        foreach (var login in period.Where(e => e.Kind == LogEventKind.AcceptedLogin && !IsTrusted(e.SourceIp)))
         {
             var before = failures.TryGetValue(login.SourceIp, out var times)
                 ? times.Count(t => t <= login.Time && login.Time - t <= TimeSpan.FromHours(24))
                 : 0;
             var location = geo.Locate(login.SourceIp);
-            if (before >= policy.FailuresBeforeLogin)
+            if (before >= policy.FailuresBeforeLogin && ByPassword(login.Method))
                 result.Add(new SuspiciousLogin(login.Time, login.SourceIp, login.User ?? "", login.Method, location, before, "after-failures", nameof(Severity.Critical)));
             else if (location.Scope == GeoLocation.Public && !policy.IsAllowedCountry(location.CountryCode))
                 result.Add(new SuspiciousLogin(login.Time, login.SourceIp, login.User ?? "", login.Method, location, before, "unexpected-country", nameof(Severity.High)));
@@ -50,7 +61,7 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo)
     /// <summary>Accounts tried from many addresses, each staying under the ban threshold: the attack fail2ban alone does not stop.</summary>
     public IReadOnlyList<Campaign> Campaigns(IReadOnlyList<LogEvent> period, IReadOnlySet<string> bannedInPeriod)
     {
-        var failures = period.Where(e => e.Kind == LogEventKind.FailedLogin && e.User is not null).ToList();
+        var failures = period.Where(e => e.Kind == LogEventKind.FailedLogin && e.User is not null && !IsTrusted(e.SourceIp)).ToList();
         var usersByIp = failures.GroupBy(e => e.SourceIp).ToDictionary(g => g.Key, g => g.Select(e => e.User!).Distinct().Count());
 
         var result = new List<Campaign>();
@@ -86,8 +97,10 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo)
 
         var reports = new List<IpReport>();
         // A host alert not tied to any address is the host's: it is in HostAlerts, not in an attacker's row. An egress
-        // block carries the address of our own device, never an attacker's: it is not a row either.
-        foreach (var byIp in period.Where(e => e.HasAddress && e.Kind != LogEventKind.EgressBlock).GroupBy(e => e.SourceIp))
+        // block carries the address of our own device, never an attacker's: it is not a row either. A trusted source is
+        // the administrators (AdminActivity), and an alert of the toolkit's own install is maintenance: neither is a row.
+        foreach (var byIp in period.Where(e => e.HasAddress && e.Kind != LogEventKind.EgressBlock && !e.Maintenance && !IsTrusted(e.SourceIp))
+                     .GroupBy(e => e.SourceIp))
         {
             var ip = byIp.Key;
             var events = byIp.ToList();
@@ -191,6 +204,27 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo)
     }
 
     /// <summary>
+    /// What each trusted source did in the period, newest first: its logins, its mistakes and what the guardians said
+    /// about it, so the administrators see their own traffic without it ever counting as an attack.
+    /// </summary>
+    public IReadOnlyList<AdminActivity> AdminActivity(IReadOnlyList<LogEvent> period) =>
+        period.Where(e => e.HasAddress && e.Kind != LogEventKind.EgressBlock && IsTrusted(e.SourceIp))
+            .GroupBy(e => e.SourceIp)
+            .Select(g => new AdminActivity(
+                g.Key,
+                g.Count(e => e.Kind == LogEventKind.AcceptedLogin),
+                g.Count(e => e.Kind == LogEventKind.FailedLogin),
+                g.Count(e => e.Kind == LogEventKind.FirewallBlock),
+                g.Count(e => e.Kind == LogEventKind.IdsAlert),
+                g.Count(e => e.Kind == LogEventKind.WafAlert),
+                g.Count(e => e.Kind == LogEventKind.WebRequest && e.Rule == "auth-failure"),
+                g.Count(e => e.Kind == LogEventKind.HostAlert),
+                g.Count(e => e.Kind == LogEventKind.Ban),
+                g.Max(e => e.Time)))
+            .OrderByDescending(a => a.LastSeen).ThenBy(a => a.Ip, StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>
     /// How urgent one host alert is on its own: Critical for Falco's critical rules, a miner, cleared logs, or anything
     /// done below the web server after an exploit; High for the rest of what Falco warns about; Medium for a notice
     /// nobody can be tied to.
@@ -204,7 +238,7 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo)
 
     public static HostAlert ToHostAlert(LogEvent e) =>
         new(e.Time, e.Rule!, AttackCatalog.FromHostAlert(e).ToString(), HostAlertSeverity(e).ToString(), e.Priority ?? FalcoParser.MaxPriority,
-            e.User, e.Command, e.Parent, e.Path, e.HasAddress ? e.SourceIp : null, e.LinkedBy, e.Detail);
+            e.User, e.Command, e.Parent, e.Path, e.HasAddress ? e.SourceIp : null, e.LinkedBy, e.Detail, e.Maintenance);
 
     /// <summary>The closed ports the whole period's traffic went for, industrial ports first.</summary>
     public static IReadOnlyList<PortCount> TargetedPorts(IReadOnlyList<LogEvent> period, int top) =>
@@ -233,6 +267,11 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo)
         "userAgent" => e.Detail,
         _ => e.Path,
     };
+
+    /// <summary>A password (or PAM's keyboard-interactive, which asks for one) can be guessed; a key cannot. An
+    /// unknown method counts as a password.</summary>
+    private static bool ByPassword(string? method) =>
+        method is null || method == "password" || method.StartsWith("keyboard-interactive", StringComparison.Ordinal);
 
     private static bool IsSsh(string? jail) => string.Equals(jail, AttackCatalog.SshJail, StringComparison.OrdinalIgnoreCase);
 

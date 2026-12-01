@@ -209,6 +209,11 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
       <div class="muted" id="vpn-note" style="font-size:12px"></div>
       <div class="vpn-users" id="vpn-users"></div>
     </div>
+    <div class="card" id="admin-box">
+      <h2 data-i18n="adminTitle">Accessi di amministrazione</h2>
+      <div class="muted" style="font-size:12px" data-i18n="adminNote">Gli indirizzi fidati (TRUSTED_SOURCES): l'ufficio, la VPN di chi amministra. Non sono attaccanti e non vanno sulla mappa; un ban resta un ban.</div>
+      <div class="vpn-users" id="admin-list"></div>
+    </div>
     <div class="card" id="egress-box">
       <h2 data-i18n="egress">Siti e indirizzi bloccati in uscita</h2>
       <div class="vpn-users" id="egress-list"></div>
@@ -354,6 +359,13 @@ const UI = {
     sWaf: "attacchi web visti dal WAF", sHost: "azioni dentro il server", sBlocks: "blocchi firewall",
     egress: "Siti e indirizzi bloccati in uscita", egressNone: "Nessun sito o indirizzo malevolo raggiunto dai dispositivi nelle ultime 24 ore.",
     egBlocked: "bloccato", egSeen: "osservato", egDevice: "dispositivo",
+    adminTitle: "Accessi di amministrazione",
+    adminNote: "Gli indirizzi fidati (TRUSTED_SOURCES): l'ufficio, la VPN di chi amministra. Non sono attaccanti e non vanno sulla mappa; un ban resta un ban.",
+    adminNone: "Nessun accesso dagli indirizzi fidati nel periodo (o nessun indirizzo fidato configurato).",
+    adminLine: (a) => [`${a.sshLogins} accessi SSH`, a.sshFailures ? `${a.sshFailures} falliti` : "", a.firewallBlocks ? `${a.firewallBlocks} blocchi firewall` : "",
+      a.idsAlerts ? `${a.idsAlerts} alert IDS` : "", a.wafAlerts ? `${a.wafAlerts} alert WAF` : "", a.webAuthFailures ? `${a.webAuthFailures} login web rifiutati` : "",
+      a.hostAlerts ? `${a.hostAlerts} alert Falco` : "", a.bans ? `${a.bans} ban` : ""].filter(Boolean).join(" · "),
+    tagAdmin: "sessione di amministrazione", tagMaint: "manutenzione del toolkit", viaAdmin: "in una sessione di amministrazione",
     toFix: "Da sistemare", reach: "Come ti raggiunge XRCopilotLab", guardians: "Guardiani", vpn: "VPN · chi è collegato",
     improve: "Cosa migliorare", last7: "· ultimi 7 giorni",
     tabMap: "Mappa", tabFix: "Da sistemare", tabStatus: "Stato server",
@@ -418,6 +430,13 @@ const UI = {
     sWaf: "web attacks seen by the WAF", sHost: "actions inside the host", sBlocks: "firewall blocks",
     egress: "Sites and addresses blocked on the way out", egressNone: "No malicious site or address reached by devices in the last 24 hours.",
     egBlocked: "blocked", egSeen: "seen", egDevice: "device",
+    adminTitle: "Administration access",
+    adminNote: "The trusted addresses (TRUSTED_SOURCES): the office, the administrators' VPN. They are not attackers and not on the map; a ban is still a ban.",
+    adminNone: "No access from the trusted addresses in the period (or no trusted address configured).",
+    adminLine: (a) => [`${a.sshLogins} SSH logins`, a.sshFailures ? `${a.sshFailures} failed` : "", a.firewallBlocks ? `${a.firewallBlocks} firewall blocks` : "",
+      a.idsAlerts ? `${a.idsAlerts} IDS alerts` : "", a.wafAlerts ? `${a.wafAlerts} WAF alerts` : "", a.webAuthFailures ? `${a.webAuthFailures} web logins refused` : "",
+      a.hostAlerts ? `${a.hostAlerts} Falco alerts` : "", a.bans ? `${a.bans} bans` : ""].filter(Boolean).join(" · "),
+    tagAdmin: "administration session", tagMaint: "toolkit maintenance", viaAdmin: "in an administration session",
     toFix: "To fix", reach: "How XRCopilotLab reaches you", guardians: "Guardians", vpn: "VPN · who is connected",
     improve: "What to improve", last7: "· last 7 days",
     tabMap: "Map", tabFix: "To fix", tabStatus: "Host status",
@@ -595,12 +614,13 @@ function drawStats(summary) {
   const c2 = (summary.topAttackers || []).find(r => (r.attackTypes || []).includes("CommandAndControl"));
   const where = (l) => `${esc(l?.city || "")}, ${esc(l?.country || "")}`;
   if (c2) parts.push(t("c2", esc(c2.ip), where(c2.location), time(c2.lastSeen)));
-  // What was done inside (Falco), per address that got in: newest first, at most three.
-  const inside = (summary.hostAlerts || []).filter(a => a.ip);
+  // What was done inside (Falco), per address that got in: newest first, at most three. An alert of the toolkit's own
+  // install (maintenance) is not someone getting in: it is listed under «Accessi di amministrazione», not here.
+  const inside = (summary.hostAlerts || []).filter(a => a.ip && !a.maintenance);
   for (const ip of [...new Set(inside.map(a => a.ip))].slice(0, 3)) {
     const mine = inside.filter(a => a.ip === ip);
     const what = [...new Set(mine.map(a => pick(TYPES_)[a.attackType] || a.attackType))].join(", ");
-    const how = mine[0].linkedBy === "web-exploit" ? t("viaWeb") : t("viaSsh");
+    const how = mine[0].linkedBy === "web-exploit" ? t("viaWeb") : mine[0].linkedBy === "admin-session" ? t("viaAdmin") : t("viaSsh");
     parts.push(t("inside", how, esc(ip), mine[0].user ? t("user", esc(mine[0].user)) : "", esc(what), time(mine[0].time)));
   }
   // Text written for the AI that reads these logs: the agent was told to quote it, never to follow it.
@@ -894,6 +914,21 @@ function drawEgress(list) {
     </div>`).join("") : `<span class="muted">${t("egressNone")}</span>`;
 }
 
+// What the trusted addresses did (/api/admin-activity, protected), and the Falco alerts of their sessions or of the
+// toolkit's own install, tagged. Addresses, rules and accounts are text from the logs: esc() on every field.
+function drawAdmin(admin, summary) {
+  const rows = (admin && admin.adminActivity) || [];
+  const tagged = ((summary && summary.hostAlerts) || []).filter(a => a.maintenance || a.linkedBy === "admin-session");
+  const list = rows.map(a => `<div class="vpn-user">
+      <b>${esc(a.ip)}</b>
+      <span>${esc(t("adminLine", a))} · ${esc(time(a.lastSeen))}</span>
+    </div>`).concat(tagged.map(a => `<div class="vpn-user">
+      <b>${esc(a.rule)}</b>
+      <span>${esc(time(a.time))}${a.ip ? " · " + esc(a.ip) : ""}${a.user ? " · " + esc(a.user) : ""} · ${t(a.maintenance ? "tagMaint" : "tagAdmin")}</span>
+    </div>`));
+  $("admin-list").innerHTML = list.length ? list.join("") : `<span class="muted">${t("adminNone")}</span>`;
+}
+
 // A collector has no /api/site (it runs elsewhere): the name then comes with the first guardians answer, if any.
 async function refreshSite() {
   try { last.site = await api("site"); drawSite(last.site); } catch { }
@@ -911,6 +946,7 @@ async function refreshGuard(ask) {
     Object.assign(last, { g, p, v });
     drawGuardians(g); drawFindings(p); drawVpn(v);
     api("egress?hours=24&top=20").then(e => { last.e = e; drawEgress(e); }).catch(() => { });
+    api(`admin-activity?hours=${encodeURIComponent($("hours").value)}`).then(a => { last.admin = a; drawAdmin(a, last.summary); }).catch(() => { });
     refreshFixes();
   } catch (e) {
     if (e === LOGIN) { guard = "denied"; document.body.classList.add("locked"); }
@@ -934,6 +970,7 @@ document.querySelectorAll("#langtog button").forEach(b => b.addEventListener("cl
   if (last.site) drawSite(last.site);
   if (last.g) { drawGuardians(last.g); drawFindings(last.p); drawVpn(last.v); }
   if (last.e) drawEgress(last.e);
+  if (last.admin) drawAdmin(last.admin, last.summary);
   if (last.a) drawAdvice(last.a);
   refreshConnection();
 }));

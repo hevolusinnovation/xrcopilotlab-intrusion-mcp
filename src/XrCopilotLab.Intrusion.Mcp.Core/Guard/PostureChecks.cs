@@ -248,7 +248,8 @@ public static class PostureChecks
             findings.Add(new("firewall-off", nameof(Severity.Low), "network", "The host firewall is off",
                 $"UFW is {(ufw.Installed ? "installed but not enabled" : "not installed")}: every listening service is reachable.",
                 "Allow SSH first, then enable it (ufw allow OpenSSH; ufw enable). This package never enables it for you: a mistake locks everyone out.", null));
-        var unlinked = attacks.HostAlerts.Count(a => a.Ip is null && a.Severity is nameof(Severity.Critical));
+        // The toolkit's own install (an account, the sudoers rule) is maintenance, not an unknown origin.
+        var unlinked = attacks.HostAlerts.Count(a => a.Ip is null && a.Severity is nameof(Severity.Critical) && !a.Maintenance);
         if (unlinked > 0)
             findings.Add(new("host-alerts-unlinked", nameof(Severity.High), "host", "Critical activity on the host with no known origin",
                 $"{unlinked} critical Falco alert(s) could not be tied to a login or a web attack.",
@@ -258,7 +259,7 @@ public static class PostureChecks
         if (facts.Audit is { } audit)
         {
             findings.AddRange(AuditChecks.Evaluate(audit, facts.Time,
-                findings.Any(f => f.Id is "incident-ssh-login" or "incident-web-exploit") ? attacks.Period.From : null));
+                findings.Any(f => f.Id is "incident-ssh-login" or "incident-web-exploit") ? attacks.Period.From : null, facts.Managed));
             // How the host is kept, from the same picture. No ports read: nothing is said about the firewall's unused rules.
             if (audit.Current.Hardening is { } hardening)
                 findings.AddRange(HardeningChecks.Evaluate(hardening, facts.Time, facts.Listening.Count > 0 ? facts.Listening : null));

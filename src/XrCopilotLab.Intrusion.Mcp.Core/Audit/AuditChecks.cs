@@ -30,9 +30,12 @@ public static class AuditChecks
     private const int Shown = 5;
 
     /// <summary><paramref name="breakInSince"/>: the start of the period read, when someone got in during it. What
-    /// changed after that moment is then the intruder's until proven otherwise.</summary>
-    public static IReadOnlyList<PostureFinding> Evaluate(AuditState audit, DateTimeOffset now, DateTimeOffset? breakInSince = null)
+    /// changed after that moment is then the intruder's until proven otherwise. <paramref name="managed"/>: the files the
+    /// toolkit's installer wrote, by path and hash; one still as it wrote it is neither new nor changed.</summary>
+    public static IReadOnlyList<PostureFinding> Evaluate(AuditState audit, DateTimeOffset now, DateTimeOffset? breakInSince = null,
+        ManagedFiles? managed = null)
     {
+        managed ??= ManagedFiles.None;
         var findings = new List<PostureFinding>();
         var (cur, old) = (audit.Current, audit.Baseline);
         var since = $"not there at the baseline of {old.Time:u}";
@@ -94,7 +97,8 @@ public static class AuditChecks
                 $"/etc/ld.so.preload has content, changed {preload[0].Modified:u}: {since}.",
                 "It is how a rootkit hides files, processes and connections from every tool on the host. Unless you put it there yourself "
                 + "(very few products need it), treat the host as compromised and check it from a clean system." + Accept, null));
-        var starts = cur.Persistence.Where(p => p.Kind != "preload" && !p.Packaged && !known.ContainsKey(p.Path)).ToList();
+        // The toolkit's own units, exactly as its installer wrote them, are no more news than a package's.
+        var starts = cur.Persistence.Where(p => p.Kind != "preload" && !p.Packaged && !known.ContainsKey(p.Path) && !managed.Matches(p)).ToList();
         if (starts.Count > 0)
             findings.Add(new("audit-persistence-new", (starts.Any(p => AfterBreakIn(p.Modified)) ? Severity.Critical : Severity.High).ToString(), Area,
                 "Something new starts by itself",
@@ -102,7 +106,8 @@ public static class AuditChecks
                 + (starts.Any(p => AfterBreakIn(p.Modified)) ? brokenIn : ""),
                 "A scheduled job or a service is how an intruder comes back after a reboot. Read each file: what does it run, and who put it there?" + Accept,
                 null));
-        var edited = cur.Persistence.Where(p => p.Kind != "preload" && !Same(p) && (p.Packaged ? p.Altered : known.ContainsKey(p.Path))).ToList();
+        var edited = cur.Persistence.Where(p => p.Kind != "preload" && !Same(p) && (p.Packaged ? p.Altered : known.ContainsKey(p.Path)) && !managed.Matches(p))
+            .ToList();
         if (edited.Count > 0)
             findings.Add(new("audit-persistence-changed", (edited.Any(p => AfterBreakIn(p.Modified)) ? Severity.Critical : Severity.High).ToString(), Area,
                 "Something that starts by itself was changed",

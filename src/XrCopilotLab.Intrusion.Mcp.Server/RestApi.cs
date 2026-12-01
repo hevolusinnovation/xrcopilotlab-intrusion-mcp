@@ -17,6 +17,10 @@ namespace XrCopilotLab.Intrusion.Mcp.Server;
 /// </summary>
 public static class RestApi
 {
+    /// <summary>Set by the package's nginx on the monitoring page's public routes (the Mappa tab): the answer then leaves out
+    /// what only the protected tabs show, the administrators' own addresses (<c>adminActivity</c>). It can only take away.</summary>
+    public const string PublicViewHeader = "X-Xrc-Public-View";
+
     public static void MapRestApi(this WebApplication app, bool collector = false)
     {
         var api = app.MapGroup("/api").RequireAuthorization(KeyPolicies.Query);
@@ -44,7 +48,16 @@ public static class RestApi
 
         api.MapGet("/summary", (HttpContext http, QueryScope scope, TimeProvider clock, string? host, int? hours, DateTimeOffset? since,
                 DateTimeOffset? until, int? slotMinutes, int? top, CancellationToken ct) =>
-            Answer(http, scope, clock, host, ct, (q, now) => q.Summary(now, q.Resolve(now, hours, since, until, slotMinutes), top ?? 10)));
+            Answer(http, scope, clock, host, ct, (q, now) => PublicView(http, q.Summary(now, q.Resolve(now, hours, since, until, slotMinutes), top ?? 10))));
+
+        // The trusted sources' own activity (the administrators): for the page's protected «Stato server» tab.
+        api.MapGet("/admin-activity", (HttpContext http, QueryScope scope, TimeProvider clock, string? host, int? hours, DateTimeOffset? since,
+                DateTimeOffset? until, CancellationToken ct) =>
+            Answer(http, scope, clock, host, ct, (q, now) =>
+            {
+                var summary = q.Summary(now, q.Resolve(now, hours, since, until), 1);
+                return new { summary.Host, summary.Period, summary.AdminActivity };
+            }));
 
         api.MapGet("/host-activity", (HttpContext http, QueryScope scope, TimeProvider clock, string? host, int? hours, DateTimeOffset? since,
                 DateTimeOffset? until, int? slotMinutes, string? attackType, bool? unlinkedOnly, CancellationToken ct) =>
@@ -136,6 +149,9 @@ public static class RestApi
             }
         }).RequireAuthorization(KeyPolicies.Propose).AddEndpointFilter(RejectOversized);
     }
+
+    private static SummaryResult PublicView(HttpContext http, SummaryResult summary) =>
+        http.Request.Headers.ContainsKey(PublicViewHeader) ? summary with { AdminActivity = [] } : summary;
 
     private static async Task<IResult> Answer<T>(HttpContext http, QueryScope scope, TimeProvider clock, string? host, CancellationToken ct,
         Func<IntrusionQueries, DateTimeOffset, T> answer)

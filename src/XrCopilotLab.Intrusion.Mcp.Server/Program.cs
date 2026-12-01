@@ -55,6 +55,10 @@ if (server.IsAgent)
 var policy = builder.Configuration.GetSection(IntrusionPolicy.SectionName).Get<IntrusionPolicy>() ?? new IntrusionPolicy();
 builder.Services.AddSingleton(server);
 builder.Services.AddSingleton(policy);
+// The administrators' own addresses (Site:TrustedSources): never attackers. A wrong entry stops the start, with its name,
+// rather than leaving the office on the map as an attacker.
+var siteOptions = builder.Configuration.GetSection(SiteOptions.SectionName).Get<SiteOptions>() ?? new SiteOptions();
+builder.Services.AddSingleton(TrustedNetworks.Parse(siteOptions.TrustedSources));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddHttpContextAccessor();
 var connection = builder.Configuration.GetSection(ConnectionOptions.SectionName).Get<ConnectionOptions>() ?? new ConnectionOptions();
@@ -124,7 +128,10 @@ else
     var logs = builder.Configuration.GetSection(LogFileOptions.SectionName).Get<LogFileOptions>() ?? new LogFileOptions();
     builder.Services.AddSingleton<ILogSource>(sp => new FileLogSource(logs, sp.GetRequiredService<ILogger<FileLogSource>>()));
     builder.Services.AddSingleton<ISourceResolver>(sp => new SingleSourceResolver(sp.GetRequiredService<ILogSource>()));
-    builder.Services.AddSingleton<IHostInspector>(sp => new SystemHostInspector(logs, connection, sp.GetRequiredService<ILogger<SystemHostInspector>>()));
+    // What install.sh recorded as root: the files it wrote and when it ran (/var/lib/xrcopilotlab-toolkit).
+    var records = new ToolkitRecordFiles(logs.ToolkitStateDir);
+    builder.Services.AddSingleton<IToolkitRecords>(records);
+    builder.Services.AddSingleton<IHostInspector>(sp => new SystemHostInspector(logs, connection, sp.GetRequiredService<ILogger<SystemHostInspector>>(), records));
     // Documentation addresses (RFC 5737) never reach a real host from the internet: they are the Docker lab's attackers,
     // and get the invented places of the simulated mode, so the lab's map has cities. Every other address: DB-IP.
     builder.Services.AddSingleton<IGeoLocator>(sp => new DocumentationAwareGeo(GeoDatabaseLoader.Load(geoOptions, sp.GetRequiredService<ILoggerFactory>().CreateLogger("Geo"))));

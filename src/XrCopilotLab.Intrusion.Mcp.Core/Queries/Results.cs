@@ -21,14 +21,16 @@ public sealed record IdsSignature(string Signature, int? SignatureId, string? Ca
 
 /// <summary>A Falco rule that matched on the host after this address got in: what it did there, with one example.
 /// <c>LinkedBy</c>: <c>ssh-session</c> (the account it logged in with) or <c>web-exploit</c> (below the web server,
-/// after its exploit).</summary>
+/// after its exploit). A trusted source's session (<c>admin-session</c>) is never an attacker's row.</summary>
 public sealed record HostActivity(string Rule, string AttackType, int Priority, int Alerts, string? User, string? Command, string? File, string LinkedBy);
 
 /// <summary>One Falco alert on the host. <c>Ip</c> is the address it was tied to, or null: then it is the host's alone
 /// (a cron job, an administrator, or an intruder who came in a way the logs do not show). <c>Priority</c>: 1 critical,
-/// 2 warning, 3 notice.</summary>
+/// 2 warning, 3 notice. <c>LinkedBy</c>: <c>ssh-session</c>, <c>web-exploit</c>, or <c>admin-session</c> (the SSH
+/// session of a trusted source: administration, still worth a look, never an intrusion). <c>Maintenance</c>: an alert
+/// the toolkit's own install causes (an account, the sudoers rule, a unit) raised while it ran: shown, not an incident.</summary>
 public sealed record HostAlert(DateTimeOffset Time, string Rule, string AttackType, string Severity, int Priority, string? User,
-    string? Command, string? Parent, string? File, string? Ip, string? LinkedBy, string? Tags);
+    string? Command, string? Parent, string? File, string? Ip, string? LinkedBy, string? Tags, bool Maintenance = false);
 
 /// <summary>An attack family the WAF (ModSecurity + OWASP CRS) found in the requests of an address: the first CRS rule
 /// that matched, the highest anomaly score (5 or more would have been blocked), one example request.</summary>
@@ -144,10 +146,12 @@ public sealed record AttemptsResult(string Host, bool Simulated, Period Period, 
 /// <c>Injection</c> the prompt-injection rule the attacker's text matched.</summary>
 public sealed record TimelineEntry(DateTimeOffset Time, string Kind, string Origin, string? Jail, string? User, int? Port, string? Method,
     int? TargetPort, string? Path, int? Status, string? Rule, string? Detail, bool Outbound = false, string? Command = null, string? LinkedBy = null, int? Score = null,
-    string? Injection = null, string? Host = null);
+    string? Injection = null, string? Host = null, bool Maintenance = false);
 
+/// <summary><c>Trusted</c>: the address is one of the trusted sources (the administrators): its events are in the
+/// timeline, it has no attacker's report.</summary>
 public sealed record IpDetailResult(string Host, bool Simulated, Period Period, IpReport? Report, IReadOnlyList<SuspiciousLogin> SuspiciousLogins,
-    int TimelineCount, IReadOnlyList<TimelineEntry> Timeline, string? GeoAttribution)
+    int TimelineCount, IReadOnlyList<TimelineEntry> Timeline, string? GeoAttribution, bool Trusted = false)
 {
     public UntrustedFields Untrusted => UntrustedFields.Attacker;
 }
@@ -159,6 +163,14 @@ public sealed record SuspiciousLoginsResult(string Host, bool Simulated, Period 
 
 public sealed record SummaryTotals(int Attempts, int Addresses, int Bans, int CurrentlyBanned, int SuccessfulLogins, int SuspiciousLogins,
     int FirewallBlocks, int WebAttackRequests, int CrowdsecAlerts, int IdsAlerts, int HostAlerts, int WafAlerts, int PromptInjections = 0, int EgressBlocks = 0);
+
+/// <summary>
+/// What one trusted source (<c>Site:TrustedSources</c>: the office, the administrators' VPN) did in the period: SSH
+/// logins and failures, firewall blocks, IDS and WAF alerts, web logins refused (401), Falco alerts in its sessions,
+/// fail2ban bans. Administration: never in the attackers, the map or the attack totals.
+/// </summary>
+public sealed record AdminActivity(string Ip, int SshLogins, int SshFailures, int FirewallBlocks, int IdsAlerts, int WafAlerts, int WebAuthFailures,
+    int HostAlerts, int Bans, DateTimeOffset LastSeen);
 
 /// <summary>One site or address a device behind the VPN tried to reach and the egress filter stopped (Mode "block") or only saw ("observe").</summary>
 public sealed record EgressBlockEntry(DateTimeOffset Time, string Target, string Device, string Kind, string Mode, int? Port, string? Protocol);
@@ -176,8 +188,12 @@ public sealed record SummaryResult(
     IReadOnlyList<SuspiciousLogin> SuspiciousLogins,
     IReadOnlyList<MapPoint> MapPoints,
     IReadOnlyList<HostAlert> HostAlerts,
-    string? GeoAttribution)
+    string? GeoAttribution,
+    IReadOnlyList<AdminActivity>? AdminActivity = null)
 {
+    /// <summary>The trusted sources' own activity, newest first: never in the attackers, the map or the totals.</summary>
+    public IReadOnlyList<AdminActivity> AdminActivity { get; init; } = AdminActivity ?? [];
+
     public UntrustedFields Untrusted => UntrustedFields.Attacker;
 }
 

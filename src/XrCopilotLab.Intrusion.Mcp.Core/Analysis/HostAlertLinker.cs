@@ -13,6 +13,10 @@ namespace XrCopilotLab.Intrusion.Mcp.Core.Analysis;
 /// address of its last SSH login in the 12 hours before (<c>ssh-session</c>).</item>
 /// </list>
 /// An alert with neither stays without an address: it is reported for the host, not for an attacker.
+/// An SSH session of a trusted source (<see cref="TrustedNetworks"/>: the office, the administrators' VPN) is
+/// <c>admin-session</c> instead: the alert stays, but it is administration, not an intrusion. An alert of the kind the
+/// toolkit's installer causes, raised while it ran (<see cref="MaintenanceWindows"/>), is marked
+/// <see cref="LogEvent.Maintenance"/>.
 /// </summary>
 public static class HostAlertLinker
 {
@@ -22,25 +26,37 @@ public static class HostAlertLinker
     private static readonly string[] WebServers = ["nginx", "apache2", "httpd", "php-fpm", "lighttpd", "caddy", "uwsgi", "gunicorn"];
     private static readonly HashSet<string> WebUsers = new(StringComparer.Ordinal) { "www-data", "nginx", "apache", "http" };
 
+    public const string SshSession = "ssh-session";
+    public const string AdminSession = "admin-session";
+    public const string WebExploit = "web-exploit";
+
     /// <param name="events">In time order, as the log sources return them.</param>
-    public static IReadOnlyList<LogEvent> Link(IReadOnlyList<LogEvent> events)
+    /// <param name="trusted">The sources whose sessions are administration; none by default.</param>
+    /// <param name="maintenance">When the toolkit's installer ran; never by default.</param>
+    public static IReadOnlyList<LogEvent> Link(IReadOnlyList<LogEvent> events, TrustedNetworks? trusted = null, MaintenanceWindows? maintenance = null)
     {
-        if (!events.Any(e => e.Kind == LogEventKind.HostAlert && !e.HasAddress)) return events;
+        trusted ??= TrustedNetworks.None;
+        maintenance ??= MaintenanceWindows.None;
+        if (!events.Any(e => e.Kind == LogEventKind.HostAlert)) return events;
 
         var logins = events.Where(e => e.Kind == LogEventKind.AcceptedLogin && e.User is not null).ToList();
         var exploits = events.Where(IsWebExploit).ToList();
         var result = new List<LogEvent>(events.Count);
         foreach (var e in events)
         {
-            if (e.Kind != LogEventKind.HostAlert || e.HasAddress) { result.Add(e); continue; }
+            if (e.Kind != LogEventKind.HostAlert) { result.Add(e); continue; }
 
-            if (FromWeb(e) && exploits.LastOrDefault(x => x.Time <= e.Time && e.Time - x.Time <= WebWindow) is { } exploit)
-                result.Add(e with { SourceIp = exploit.SourceIp, LinkedBy = "web-exploit" });
+            var linked = e;
+            if (e.HasAddress) { }
+            else if (FromWeb(e) && exploits.LastOrDefault(x => x.Time <= e.Time && e.Time - x.Time <= WebWindow) is { } exploit)
+                linked = e with { SourceIp = exploit.SourceIp, LinkedBy = WebExploit };
             else if (e.LoginUser && e.User is not null
                      && logins.LastOrDefault(l => l.User == e.User && l.Time <= e.Time && e.Time - l.Time <= SessionWindow) is { } login)
-                result.Add(e with { SourceIp = login.SourceIp, LinkedBy = "ssh-session" });
-            else
-                result.Add(e);
+                linked = e with { SourceIp = login.SourceIp, LinkedBy = SshSession };
+
+            if (linked.LinkedBy == SshSession && trusted.Contains(linked.SourceIp)) linked = linked with { LinkedBy = AdminSession };
+            if (MaintenanceWindows.AppliesTo(linked) && maintenance.Contains(linked.Time)) linked = linked with { Maintenance = true };
+            result.Add(linked);
         }
         return result;
     }

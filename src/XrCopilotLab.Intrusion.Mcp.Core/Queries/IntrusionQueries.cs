@@ -5,8 +5,11 @@ using XrCopilotLab.Intrusion.Mcp.Core.Sources;
 
 namespace XrCopilotLab.Intrusion.Mcp.Core.Queries;
 
-/// <summary>The answers behind the MCP tools. Read-only: nothing here bans, unbans or writes.</summary>
-public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, IntrusionPolicy policy)
+/// <summary>The answers behind the MCP tools. Read-only: nothing here bans, unbans or writes. <paramref name="trusted"/>:
+/// the administrators' own addresses (<c>Site:TrustedSources</c>); <paramref name="records"/>: what the toolkit's
+/// installer recorded on this host (when it ran).</summary>
+public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, IntrusionPolicy policy, TrustedNetworks? trusted = null,
+    IToolkitRecords? records = null)
 {
     public const int DefaultHours = 24;
     public const int MaxTop = 100;
@@ -14,7 +17,9 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
     public const int MaxMapPoints = 150;
     public const int MaxSummaryHostAlerts = 20;
 
-    private readonly ThreatAnalyzer _analyzer = new(policy, geo);
+    private readonly TrustedNetworks _trusted = trusted ?? TrustedNetworks.None;
+    private readonly IToolkitRecords _records = records ?? NoToolkitRecords.Instance;
+    private readonly ThreatAnalyzer _analyzer = new(policy, geo, trusted);
 
     public string Host => source.Hostname;
 
@@ -107,11 +112,11 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
             .OrderByDescending(e => e.Time)
             .Take(MaxTimeline)
             .Select(e => new TimelineEntry(e.Time, e.Kind.ToString(), DetectorName(e.Origin), e.Jail, e.User, e.Port, e.Method,
-                e.TargetPort, e.Path, e.Status, e.Rule, e.Detail, e.Outbound, e.Command, e.LinkedBy, e.Score, e.Injection, e.Host))
+                e.TargetPort, e.Path, e.Status, e.Rule, e.Detail, e.Outbound, e.Command, e.LinkedBy, e.Score, e.Injection, e.Host, e.Maintenance))
             .ToList();
         return new IpDetailResult(source.Hostname, source.Simulated, period, report,
             _analyzer.SuspiciousLogins(events).Where(s => s.Ip == ip && s.Time >= period.From).ToList(),
-            own.Count(e => e.Kind != LogEventKind.InvalidUser), timeline, geo.Attribution);
+            own.Count(e => e.Kind != LogEventKind.InvalidUser), timeline, geo.Attribution, _trusted.Contains(ip));
     }
 
     public SuspiciousLoginsResult SuspiciousLogins(DateTimeOffset now, Period period)
@@ -130,6 +135,8 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
         var reports = _analyzer.Reports(inPeriod, bans);
         var suspicious = _analyzer.SuspiciousLogins(events).Where(s => s.Time >= period.From).ToList();
         var campaigns = _analyzer.Campaigns(inPeriod, inPeriod.Where(e => e.Kind == LogEventKind.Ban).Select(e => e.SourceIp).ToHashSet());
+        // The attack counts leave the administrators out; bans, logins and host alerts are the host's, whoever they were.
+        var attacks = inPeriod.Where(e => !_trusted.Contains(e.SourceIp)).ToList();
 
         var byType = reports
             .SelectMany(r => r.AttackTypes.Select(t => (Type: t, r.Attempts)))
@@ -156,20 +163,20 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
             bans.Select(b => b.Ip).Distinct().Count(),
             inPeriod.Count(e => e.Kind == LogEventKind.AcceptedLogin),
             suspicious.Count,
-            inPeriod.Count(e => e.Kind == LogEventKind.FirewallBlock),
-            inPeriod.Count(e => e.Kind == LogEventKind.WebRequest),
-            inPeriod.Count(e => e.Kind == LogEventKind.CrowdsecAlert),
-            inPeriod.Count(e => e.Kind == LogEventKind.IdsAlert),
+            attacks.Count(e => e.Kind == LogEventKind.FirewallBlock),
+            attacks.Count(e => e.Kind == LogEventKind.WebRequest),
+            attacks.Count(e => e.Kind == LogEventKind.CrowdsecAlert),
+            attacks.Count(e => e.Kind == LogEventKind.IdsAlert),
             inPeriod.Count(e => e.Kind == LogEventKind.HostAlert),
-            inPeriod.Count(e => e.Kind == LogEventKind.WafAlert),
-            inPeriod.Count(e => e.Injection is not null && e.Kind != LogEventKind.InvalidUser),
+            attacks.Count(e => e.Kind == LogEventKind.WafAlert),
+            attacks.Count(e => e.Injection is not null && e.Kind != LogEventKind.InvalidUser),
             inPeriod.Count(e => e.Kind == LogEventKind.EgressBlock));
 
-        return new SummaryResult(source.Hostname, source.Simulated, period, totals, byType, byCountry, ThreatAnalyzer.TargetedPorts(inPeriod, 15),
+        return new SummaryResult(source.Hostname, source.Simulated, period, totals, byType, byCountry, ThreatAnalyzer.TargetedPorts(attacks, 15),
             reports.Take(Math.Clamp(top, 1, MaxTop)).ToList(), campaigns, suspicious, points,
             inPeriod.Where(e => e.Kind == LogEventKind.HostAlert).OrderByDescending(e => e.Time).Take(MaxSummaryHostAlerts)
                 .Select(ThreatAnalyzer.ToHostAlert).ToList(),
-            geo.Attribution);
+            geo.Attribution, _analyzer.AdminActivity(inPeriod));
     }
 
     /// <summary>The latest sites and addresses blocked (or, in observe mode, seen) on their way out, newest first.</summary>
@@ -223,8 +230,9 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
 
     /// <summary>
     /// The period plus the 24 hours before it: a login at the start of the period is judged on the failures that
-    /// preceded it, and a Falco alert is tied to the login that opened its session.
+    /// preceded it, and a Falco alert is tied to the login that opened its session (a trusted source's is an
+    /// administrator's) and marked when the toolkit's own install caused it.
     /// </summary>
     private List<LogEvent> Window(DateTimeOffset now, Period period) =>
-        HostAlertLinker.Link(source.Read(period.From.AddHours(-24), period.To)).ToList();
+        HostAlertLinker.Link(source.Read(period.From.AddHours(-24), period.To), _trusted, _records.Maintenance()).ToList();
 }

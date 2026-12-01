@@ -50,6 +50,13 @@ public sealed class LogFileOptions
     /// by the audit (root, read-only; no secret in it). <c>install.sh --with audit</c>.</summary>
     public string AuditStateFile { get; set; } = "/var/lib/xrcopilotlab-audit/state.json";
 
+    /// <summary>
+    /// What the toolkit's installer records about its own work, as root: <c>managed.tsv</c> (the files it wrote, with
+    /// their SHA-256) and <c>maintenance.log</c> (when it ran). A directory of root's, apart from the service's own state
+    /// (<c>/var/lib/xrcopilotlab-intrusion-mcp</c>, which the service can write): the service reads these, never writes them.
+    /// </summary>
+    public string ToolkitStateDir { get; set; } = ToolkitRecordFiles.DefaultDirectory;
+
     /// <summary>Written only by the Docker lab's image: this host is the lab's test server, with demo users and keys given to the attacker.</summary>
     public string LabMarkerFile { get; set; } = "/etc/xrcopilotlab-intrusion-mcp/lab.json";
 
