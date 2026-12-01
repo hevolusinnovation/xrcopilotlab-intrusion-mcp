@@ -51,7 +51,9 @@ SITE_ENV=/etc/xrcopilotlab-intrusion-mcp/site.env
 LOGO_DIR=/etc/xrcopilotlab-intrusion-mcp
 LOCK=/run/xrc-egress.lock
 PAGE_OFF=$STATE_DIR/page-off
-DEFAULT_DOMAINS_URL=https://raw.githubusercontent.com/hagezi/dns-blocklists/main/rpz/tif.medium.txt
+# tif.mini: about 170 000 domains. tif.medium (about 400 000) made Unbound use 1.4 GB on a 4 GB VPS; set
+# EGRESS_DOMAINS_URL in /etc/xrcopilotlab-egress/egress.env to use it on a bigger server.
+DEFAULT_DOMAINS_URL=https://raw.githubusercontent.com/hagezi/dns-blocklists/main/rpz/tif.mini.txt
 DROP4_URL=https://www.spamhaus.org/drop/drop_v4.json
 DROP6_URL=https://www.spamhaus.org/drop/drop_v6.json
 FEODO_URL=https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt
@@ -262,6 +264,18 @@ conf_mode() {
   if [[ -f "$UNBOUND_CONF" ]] && ! grep -q '^ *rpz-action-override: disabled' "$UNBOUND_CONF"; then echo block; else echo observe; fi
 }
 # The zone Unbound loads: the generated one, or only the test domain before the first download.
+# Ubuntu's stock root-auto-trust-anchor-file.conf points at /var/lib/unbound/root.key, which the package only creates
+# when unbound.service first starts (ExecStartPre). unbound-checkconf runs before that and refuses without it.
+ensure_trust_anchor() {
+  local key=/var/lib/unbound/root.key
+  [[ -s "$key" ]] && return 0
+  if [[ -x /usr/libexec/unbound-helper ]]; then /usr/libexec/unbound-helper root_trust_anchor_update >/dev/null 2>&1 || true; fi
+  # unbound-anchor exits 1 when it wrote a new key: not an error.
+  [[ -s "$key" ]] || { command -v unbound-anchor >/dev/null && unbound-anchor -a "$key" >/dev/null 2>&1 || true; }
+  [[ -s "$key" ]] && chown unbound:unbound "$key" 2>/dev/null || true
+  [[ -s "$key" ]] || warn "no DNSSEC root key at $key: Unbound may refuse to start (unbound-anchor -a $key)"
+}
+
 install_zone() {
   local tmp owner=root
   id -u unbound >/dev/null 2>&1 && owner=unbound
@@ -347,15 +361,17 @@ do_apply() {
     APPLIED_IP=observe; PROBE_IP=skipped; DETAIL_IP="VPN non attiva: nessuna regola applicata, arriva quando la VPN sale"
   fi
 
+  ensure_trust_anchor
   backup="$(mktemp)"
   [[ -f "$UNBOUND_CONF" ]] && cp -p "$UNBOUND_CONF" "$backup"
   install_zone
   write_unbound_conf "$dns"
-  if unbound-checkconf >/dev/null 2>&1 && systemctl reload-or-restart unbound && systemctl is-active --quiet unbound; then
+  local check
+  if check="$(unbound-checkconf 2>&1)" && systemctl reload-or-restart unbound && systemctl is-active --quiet unbound; then
     APPLIED_DNS="$dns"
   else
     rc=1
-    warn "Unbound refused the new configuration: the previous one is put back"
+    warn "Unbound refused the new configuration: the previous one is put back ($(printf '%s' "$check" | grep -m1 -iE 'error|fatal' | cut -c1-200))"
     if [[ -s "$backup" ]]; then cp -p "$backup" "$UNBOUND_CONF"; else rm -f "$UNBOUND_CONF"; fi
     systemctl reload-or-restart unbound || true
     APPLIED_DNS="$(conf_mode)"; DETAIL_DNS="configurazione di Unbound rifiutata"

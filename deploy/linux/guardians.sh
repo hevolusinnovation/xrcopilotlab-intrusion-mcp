@@ -556,11 +556,11 @@ guardian_egressfilter() {
   # Port 53 of the VPN's address must be free (or Unbound's): refused before anything is installed.
   /usr/local/sbin/xrc-egress preflight || return 1
 
-  if installed unbound && installed ipset && installed dnsutils && installed rsyslog && command -v iptables >/dev/null && command -v curl >/dev/null; then
+  if installed unbound && installed unbound-anchor && installed dns-root-data && installed ipset && installed dnsutils && installed rsyslog && command -v iptables >/dev/null && command -v curl >/dev/null; then
     echo "egressfilter: already installed"
   else
     echo "egressfilter: installing (Unbound, ipset; observing only, blocking is approved with xrc-remediate)"
-    apt_install unbound ipset dnsutils iptables curl ca-certificates openssl rsyslog
+    apt_install unbound unbound-anchor dns-root-data ipset dnsutils iptables curl ca-certificates openssl rsyslog
   fi
   touch "$UNBOUND_MARKER"
   # Ubuntu's unbound-resolvconf would point the server's own DNS at 127.0.0.1, where this Unbound does not answer
