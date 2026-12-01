@@ -1,10 +1,10 @@
-# The security packages ("guardians") the toolkit reads, installed on request: install.sh --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,audit,remediation
+# The security packages ("guardians") the toolkit reads, installed on request: install.sh --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,egressfilter,audit,remediation
 # Sourced by install.sh, as root. Every function is idempotent: a package already there is configured, not reinstalled,
 # and a configuration this script did not write is left alone. Everything runs in detection mode: nothing here blocks
 # traffic that fail2ban would not already block. UFW is never switched on: a firewall turned on by a script can lock
 # everyone out of SSH.
 
-GUARDIANS_SUPPORTED="fail2ban crowdsec suricata falco modsecurity wireguard audit remediation"
+GUARDIANS_SUPPORTED="fail2ban crowdsec suricata falco modsecurity wireguard egressfilter audit remediation"
 SERVICE_DROPIN_DIR=/etc/systemd/system/xrcopilotlab-intrusion-mcp.service.d
 
 installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
@@ -515,6 +515,163 @@ UNIT
   echo "wireguard: installed. The users are added by the customer: sudo usermod -aG vpn-admin <their account>, then xrc-vpn add <name>"
 }
 
+# The egress filter for what goes out through the VPN (needs wireguard with VPN_EGRESS=on): Unbound on the VPN's
+# address with the threat list as an RPZ zone and Quad9 over TLS, two IP sets of malicious networks in the VPN's
+# firewall chain, a block page on the VPN's address, a daily list update. It is installed observing: what would be
+# blocked is only logged. Blocking is switched on per half by a person with xrc-remediate (egress-dns-blocking,
+# egress-ip-blocking), never here: the mode files are written only when missing, always as "observe".
+# Boot order: xrcopilotlab-egress-sets (the saved sets, offline) before wg-quick, whose PostUp (xrc-vpn firewall up)
+# adds the rule through xrc-egress firewall-hook; Unbound starts on its own (ip-freebind) and keeps the mode it was
+# last given; xrcopilotlab-egress-apply is not started at boot, only by xrc-remediate, the update and install.sh.
+EGRESS_CONF=/etc/xrcopilotlab-egress
+EGRESS_STATE=/var/lib/xrcopilotlab-egress
+EGRESS_LOG=/var/log/xrcopilotlab-egress.log
+
+guardian_egressfilter() {
+  local egress=""
+  if [[ ! -f "$VPN_DIR/vpn.env" || ! -x /usr/local/sbin/xrc-vpn ]]; then
+    echo "egressfilter: needs the VPN first: install.sh --with wireguard,egressfilter with VPN_EGRESS=on" >&2; return 1
+  fi
+  egress="$(sed -n 's/^WG_EGRESS=//p' "$VPN_DIR/vpn.env" | tail -n 1)"
+  if [[ "$egress" != on ]]; then
+    echo "egressfilter: the VPN does not let traffic out through this server (WG_EGRESS is not on): run xrc-vpn egress on (or VPN_EGRESS=on), then install again" >&2
+    return 1
+  fi
+  if installed unbound && installed ipset && installed dnsutils && command -v iptables >/dev/null && command -v curl >/dev/null; then
+    echo "egressfilter: already installed"
+  else
+    echo "egressfilter: installing (Unbound, ipset; observing only, blocking is approved with xrc-remediate)"
+    apt_install unbound ipset dnsutils iptables curl ca-certificates openssl
+  fi
+  command -v nginx >/dev/null || dashboard_nginx || return 1
+  # Ubuntu's unbound-resolvconf would point the server's own DNS at 127.0.0.1, where this Unbound does not answer
+  # (it listens on the VPN's address only). The server keeps systemd-resolved as it is.
+  if systemctl cat unbound-resolvconf.service >/dev/null 2>&1; then
+    systemctl disable --now unbound-resolvconf.service >/dev/null 2>&1 || true
+  fi
+  if [[ -f /etc/default/unbound ]] && grep -q '^RESOLVCONF=' /etc/default/unbound; then
+    sed -i 's/^RESOLVCONF=.*/RESOLVCONF=false/' /etc/default/unbound
+  else
+    printf '# Written by install.sh --with egressfilter: the server keeps its own DNS.\nRESOLVCONF=false\n' >> /etc/default/unbound
+  fi
+  install -m 0755 "$HERE/xrc-egress" /usr/local/sbin/xrc-egress
+
+  # Readable by the toolkit's service: the modes, the allow list, the lists and state.json.
+  install -d -m 0755 "$EGRESS_CONF" "$EGRESS_STATE"
+  install -d -m 0750 "$EGRESS_STATE/raw"
+  local m
+  for m in dns-mode ip-mode; do
+    [[ -f "$EGRESS_CONF/$m" ]] || printf 'observe\n' > "$EGRESS_CONF/$m"
+    chmod 0644 "$EGRESS_CONF/$m"
+  done
+  [[ -f "$EGRESS_CONF/allow.list" ]] \
+    || printf '# Never blocked by the egress filter: one domain (with its subdomains) or network per line. xrc-egress allow|unallow.\n' > "$EGRESS_CONF/allow.list"
+  chmod 0644 "$EGRESS_CONF/allow.list"
+  [[ -f "$EGRESS_CONF/egress.env" ]] \
+    || printf '# The domain list (https). Default: HaGeZi TIF medium. The smaller one, if Unbound uses too much memory:\n# EGRESS_DOMAINS_URL=https://raw.githubusercontent.com/hagezi/dns-blocklists/main/rpz/tif.mini.txt\n' > "$EGRESS_CONF/egress.env"
+
+  # The block page listens on the VPN's address, which exists only once WireGuard is up: nginx (and Unbound, with
+  # ip-freebind) may bind it before, instead of failing to start at boot.
+  printf '# Written by install.sh --with egressfilter: the block page binds the VPN address before WireGuard is up.\nnet.ipv4.ip_nonlocal_bind = 1\nnet.ipv6.ip_nonlocal_bind = 1\n' \
+    > /etc/sysctl.d/60-xrcopilotlab-egress.conf
+  sysctl -q -p /etc/sysctl.d/60-xrcopilotlab-egress.conf >/dev/null 2>&1 || true
+
+  # Only what the filter matched, in a log of its own for the toolkit (syslog:adm 0640): never every DNS query.
+  local owner=root
+  id -u syslog >/dev/null 2>&1 && owner=syslog
+  [[ -f "$EGRESS_LOG" ]] || install -m 0640 -o "$owner" -g adm /dev/null "$EGRESS_LOG"
+  chown "$owner:adm" "$EGRESS_LOG" && chmod 0640 "$EGRESS_LOG"
+  cat > /etc/rsyslog.d/20-xrcopilotlab-egress.conf <<CONF
+# Written by install.sh --with egressfilter: what the egress filter blocked (or, observing, would block), for the
+# toolkit. The firewall's lines (XRC-EGRESS) and Unbound's RPZ lines only, nothing else of either.
+if (\$programname == "kernel" and \$msg contains "XRC-EGRESS ") or (\$programname == "unbound" and \$msg contains "rpz: applied") then {
+    action(type="omfile" file="$EGRESS_LOG" fileOwner="$owner" fileGroup="adm" fileCreateMode="0640")
+    stop
+}
+CONF
+  cat > /etc/logrotate.d/xrcopilotlab-egress <<CONF
+$EGRESS_LOG {
+    daily
+    rotate 30
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0640 $owner adm
+    postrotate
+        /usr/lib/rsyslog/rsyslog-rotate 2>/dev/null || systemctl kill -s HUP rsyslog.service 2>/dev/null || true
+    endscript
+}
+CONF
+
+  # Never PrivateNetwork: ipset and iptables must change the host's own firewall, and the update downloads.
+  cat > /etc/systemd/system/xrcopilotlab-egress-sets.service <<UNIT
+[Unit]
+Description=XRCopilotLab egress filter: the saved IP lists, loaded before the VPN comes up (offline)
+Before=wg-quick@$VPN_IFACE.service
+ConditionPathExists=/usr/local/sbin/xrc-egress
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/xrc-egress sets
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target
+UNIT
+  # Oneshot: xrc-remediate restarts it and reads state.json once it has finished; it fails when a mode cannot be applied.
+  cat > /etc/systemd/system/xrcopilotlab-egress-apply.service <<UNIT
+[Unit]
+Description=XRCopilotLab egress filter: apply the modes (observe or block) and the lists, then test them live
+After=network-online.target unbound.service wg-quick@$VPN_IFACE.service
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/xrc-egress apply
+TimeoutStartSec=12min
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/etc/unbound/unbound.conf.d -/var/lib/unbound $EGRESS_STATE /run
+PrivateTmp=true
+UNIT
+  cat > /etc/systemd/system/xrcopilotlab-egress-update.service <<UNIT
+[Unit]
+Description=XRCopilotLab egress filter: download, check and load the threat lists (the previous ones stay if a check fails)
+After=network-online.target unbound.service
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/xrc-egress update
+TimeoutStartSec=20min
+Nice=10
+Environment=DOTNET_gcServer=0
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/etc/unbound/unbound.conf.d -/var/lib/unbound $EGRESS_STATE /run
+PrivateTmp=true
+UNIT
+  cat > /etc/systemd/system/xrcopilotlab-egress-update.timer <<'UNIT'
+[Unit]
+Description=Every day: the egress filter's threat lists
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=2h
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+  install -d -m 0755 "/etc/systemd/system/wg-quick@$VPN_IFACE.service.d"
+  printf '# Written by install.sh --with egressfilter: the IP sets exist before xrc-vpn firewall up points at them.\n[Unit]\nWants=xrcopilotlab-egress-sets.service\nAfter=xrcopilotlab-egress-sets.service\n' \
+    > "/etc/systemd/system/wg-quick@$VPN_IFACE.service.d/xrcopilotlab-egress.conf"
+  systemctl enable unbound xrcopilotlab-egress-sets.service xrcopilotlab-egress-update.timer >/dev/null 2>&1 || true
+  echo "egressfilter: installed, observing. The lists, the block page and the VPN's DNS are set up at the start; blocking: xrc-remediate"
+}
+
 # The host's audit: the toolkit's own program, started as root every 15 minutes with nothing writable but its state
 # directory and no network. It reads accounts, SSH keys, scheduled jobs, services and running programs, and writes
 # what the toolkit's service (which cannot read them) shows as posture findings. Nothing is installed from outside.
@@ -630,6 +787,17 @@ guardians_start() {
         # What the VPN opens, found on its own: said now, so a server with more networks is checked at once.
         /usr/local/sbin/xrc-vpn show | sed 's/^/wireguard: /'
         [[ -n "${VPN_LAN:-}" ]] || echo "wireguard: the internal network above was found on its own (no VPN_LAN): check it; xrc-vpn lan <networks> changes it" ;;
+      egressfilter)
+        systemctl daemon-reload
+        systemctl restart rsyslog >/dev/null 2>&1 || true
+        systemctl start xrcopilotlab-egress-sets.service || true
+        # The VPN's DNS, the block page, its nginx site, UFW (if on), then the modes: needs the VPN's addresses, known
+        # once its first start (wireguard, above) has run.
+        /usr/local/sbin/xrc-egress setup | sed 's/^/egressfilter: /' || echo "egressfilter: setup did not complete: xrc-egress status" >&2
+        systemctl start xrcopilotlab-egress-update.timer
+        # The first lists now; without them the filter observes the test domain only, and the timer tries again.
+        /usr/local/sbin/xrc-egress update | sed 's/^/egressfilter: /' \
+          || echo "egressfilter: the first download failed: the filter keeps observing; it tries again daily, or now: sudo xrc-egress update" >&2 ;;
       audit)
         systemctl daemon-reload
         systemctl start xrcopilotlab-audit.timer
