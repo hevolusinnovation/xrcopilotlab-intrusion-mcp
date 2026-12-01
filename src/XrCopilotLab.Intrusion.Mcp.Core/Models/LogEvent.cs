@@ -73,7 +73,8 @@ public enum LogOrigin
 /// Suricata category. A Suricata alert also carries its <see cref="SignatureId"/>, its <see cref="Priority"/> (1 high,
 /// 2 medium) and whether the host itself opened the connection (<see cref="Outbound"/>). A Falco alert carries the
 /// rule in <see cref="Rule"/>, its tags in <see cref="Detail"/>, the file in <see cref="Path"/>, the process in
-/// <see cref="Command"/> and <see cref="Parent"/>, the account that logged in in <see cref="User"/>, and how it was tied
+/// <see cref="Command"/> and <see cref="Parent"/>, the account in <see cref="User"/> (<see cref="LoginUser"/> when it is
+/// the one that logged in, not just the process owner), and how it was tied
 /// to an address in <see cref="LinkedBy"/> (<c>ssh-session</c>, <c>web-exploit</c>). A ModSecurity alert carries the
 /// request in <see cref="Method"/>, <see cref="Path"/> and <see cref="Status"/>, the first CRS rule in <see cref="Rule"/>
 /// and <see cref="SignatureId"/>, its attack families in <see cref="Detail"/> and the anomaly score in <see cref="Score"/>.
@@ -103,7 +104,8 @@ public sealed record LogEvent(
     string? Parent = null,
     string? LinkedBy = null,
     int? Score = null,
-    string? Injection = null)
+    string? Injection = null,
+    bool LoginUser = false)
 {
     public bool IsBanStart => Kind is LogEventKind.Ban or LogEventKind.RestoreBan;
 

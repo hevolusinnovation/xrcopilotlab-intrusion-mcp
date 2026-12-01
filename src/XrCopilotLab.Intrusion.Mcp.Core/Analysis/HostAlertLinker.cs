@@ -36,7 +36,7 @@ public static class HostAlertLinker
 
             if (FromWeb(e) && exploits.LastOrDefault(x => x.Time <= e.Time && e.Time - x.Time <= WebWindow) is { } exploit)
                 result.Add(e with { SourceIp = exploit.SourceIp, LinkedBy = "web-exploit" });
-            else if (e.User is not null
+            else if (e.LoginUser && e.User is not null
                      && logins.LastOrDefault(l => l.User == e.User && l.Time <= e.Time && e.Time - l.Time <= SessionWindow) is { } login)
                 result.Add(e with { SourceIp = login.SourceIp, LinkedBy = "ssh-session" });
             else
