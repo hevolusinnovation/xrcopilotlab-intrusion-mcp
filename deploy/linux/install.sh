@@ -33,7 +33,14 @@
 #                   (https://guardiano.cliente.it/intrusion-mcp); without it, a test tunnel or none.
 #   SITE_TITLE      the monitoring page's title (default: Hevolus Intrusion MCP), at most 60 characters
 #   SITE_LOGO       an image file (svg, png, webp, jpg) for the page's logo: copied to /etc/xrcopilotlab-intrusion-mcp/
+#   TRUSTED_SOURCES the addresses and networks the administrators work from, separated by spaces or commas: IPv4/IPv6
+#                   addresses or CIDR networks (TRUSTED_SOURCES="37.101.113.218 10.88.0.0/24 192.168.10.0/24"). Never
+#                   attackers, never on the map: their activity is shown apart as administration. TRUSTED_SOURCES=none
+#                   forgets them.
 #   Each is kept by later runs that do not give it.
+# Every run records, as root, when it ran and the files it wrote (/var/lib/xrcopilotlab-toolkit: maintenance.log,
+# managed.tsv): the toolkit does not report its own units, nor Falco's alerts on its own accounts and sudoers rule, as an
+# intruder's.
 # The server's place on the map is found automatically from its public IP (geolocated); nothing to configure.
 set -euo pipefail
 
@@ -84,7 +91,54 @@ PKG_RID="$(cat "$HERE/RID" 2>/dev/null || true)"
 case "$(uname -m)" in x86_64) HOST_RID=linux-x64 ;; aarch64|arm64) HOST_RID=linux-arm64 ;; *) HOST_RID="$(uname -m)" ;; esac
 [[ -z "$PKG_RID" || "$PKG_RID" == "$HOST_RID" ]] || { echo "this package is for $PKG_RID, this server is $HOST_RID: use the $HOST_RID package" >&2; exit 1; }
 
+# The trusted sources are checked before anything changes: a typo must not leave the office on the map as an attacker.
+TRUSTED_LINES=()
+valid_ipv4() {
+  local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  [[ "$1" =~ ^$o\.$o\.$o\.$o$ ]]
+}
+# Eight groups of 1-4 hex digits, or fewer around a single "::"; the last two may be an IPv4 address (::ffff:1.2.3.4).
+valid_ipv6() {
+  local a="$1" groups=() n=8 g i
+  [[ "$a" == *:* && "$a" != *:::* ]] || return 1
+  [[ "${a//::/}" == "${a/::/}" ]] || return 1
+  if [[ "$a" == *.* ]]; then valid_ipv4 "${a##*:}" || return 1; a="${a%:*}:0:0"; fi
+  [[ "$a" =~ ^[0-9A-Fa-f:]+$ ]] || return 1
+  if [[ "$a" == *::* ]]; then
+    [[ "$a" == ::* ]] && a="0$a"
+    [[ "$a" == *:: ]] && a="${a}0"
+    IFS=: read -ra groups <<< "${a/::/:}"
+    (( ${#groups[@]} <= 7 )) || return 1
+  else
+    IFS=: read -ra groups <<< "$a"
+    (( ${#groups[@]} == n )) || return 1
+  fi
+  for i in "${!groups[@]}"; do g="${groups[$i]}"; [[ "$g" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1; done
+}
+if [[ -n "${TRUSTED_SOURCES:-}" && "${TRUSTED_SOURCES,,}" != none ]]; then
+  IFS=', ' read -ra trusted_list <<< "$TRUSTED_SOURCES"
+  for src in "${trusted_list[@]}"; do
+    [[ -n "$src" ]] || continue
+    addr="${src%/*}"; prefix=""
+    if [[ "$src" == */* ]]; then prefix="${src#*/}"; fi
+    if valid_ipv4 "$addr"; then max=32
+    elif valid_ipv6 "$addr"; then max=128
+    else echo "TRUSTED_SOURCES: '$src' is not an IPv4 or IPv6 address or network (e.g. 37.101.113.218, 192.168.10.0/24, 2001:db8::/48)" >&2; exit 2
+    fi
+    if [[ "$src" == */* ]] && ! [[ "$prefix" =~ ^[0-9]{1,3}$ ]] || { [[ -n "$prefix" ]] && (( 10#$prefix > max )); }; then
+      echo "TRUSTED_SOURCES: '$src': the network prefix must be 0-$max" >&2; exit 2
+    fi
+    TRUSTED_LINES+=("Site__TrustedSources__${#TRUSTED_LINES[@]}=$src")
+  done
+fi
+
 if [[ -n "$OLD_VERSION" ]]; then echo "upgrading $OLD_VERSION -> $NEW_VERSION"; else echo "installing $NEW_VERSION"; fi
+
+# From here on the host changes: the window in which Falco's alerts on accounts, sudoers and units are this install's,
+# closed whatever happens (an install stopped half-way still writes its end). On the way out, the links systemctl enable
+# made to the units recorded are recorded too.
+maintenance_mark start "$NEW_VERSION"
+trap 'managed_record_links || true; maintenance_mark end "$NEW_VERSION" || true' EXIT
 
 # The binary is self-contained but uses the system's ICU (dates, country names): a minimal image may not have it.
 if ! ldconfig -p | grep -q 'libicuuc\.so'; then
@@ -178,11 +232,20 @@ if [[ -n "${SITE_LOGO:-}" ]]; then
   set_site_line 'Site__LogoFile=' "Site__LogoFile=$ETC_DIR/logo.$ext"
   echo "page logo: $ETC_DIR/logo.$ext"
 fi
+# The trusted sources (checked above): all the old lines go, the new ones (if any) take their place.
+if [[ -n "${TRUSTED_SOURCES:-}" ]]; then
+  touch "$ETC_DIR/site.env"
+  ( umask 027 && { grep -v '^Site__TrustedSources__' "$ETC_DIR/site.env" || true; [[ ${#TRUSTED_LINES[@]} -eq 0 ]] || printf '%s\n' "${TRUSTED_LINES[@]}"; } \
+      > "$ETC_DIR/site.env.tmp" )
+  chgrp "$USER_NAME" "$ETC_DIR/site.env.tmp" && mv -f "$ETC_DIR/site.env.tmp" "$ETC_DIR/site.env"
+  if [[ ${#TRUSTED_LINES[@]} -eq 0 ]]; then echo "trusted sources: none"; else echo "trusted sources: ${TRUSTED_LINES[*]#*=}"; fi
+fi
 [[ -f "$ETC_DIR/site.env" ]] && echo "site settings: $ETC_DIR/site.env"
 
 [[ $DASHBOARD -eq 1 ]] && dashboard_setup
 
 install -m 0644 "$HERE/$SERVICE.service" "$UNIT"
+managed_record "$UNIT"
 if [[ $START -eq 1 ]]; then
   guardians_start "${WITH[@]}"
   [[ $DASHBOARD -eq 1 ]] && dashboard_start
