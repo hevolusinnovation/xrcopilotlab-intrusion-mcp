@@ -39,6 +39,34 @@ public class EgressLogParserTests
         Assert.Equal("observe", e.Detail);
     }
 
+    // What Unbound 1.19.2 really writes (seen in a container): the matched rule first, "rpz-" before the action, and the
+    // name the device asked for after its address.
+    private const string RealDns = "Dec  1 15:40:02 aes-server-v1 unbound: [1234:0] info: rpz: applied [xrc-threats] *.evil-test.example. rpz-local-data 192.168.10.20@44119 www.evil-test.example. A IN";
+
+    [Fact]
+    public void The_real_unbound_line_gives_the_name_asked_not_the_wildcard_rule()
+    {
+        var e = Parse(RealDns)!;
+        Assert.Equal("www.evil-test.example", e.Path);
+        Assert.Equal("192.168.10.20", e.SourceIp);
+        Assert.Equal("block", e.Detail);
+    }
+
+    [Fact]
+    public void The_real_unbound_observation_and_an_ipv6_device()
+    {
+        var e = Parse(RealDns.Replace("rpz-local-data 192.168.10.20@44119", "rpz-disabled fd8b:f275:7a4d::2@5353", StringComparison.Ordinal))!;
+        Assert.Equal("observe", e.Detail);
+        Assert.Equal("fd8b:f275:7a4d::2", e.SourceIp);
+        Assert.Equal("AAAA", Parse(RealDns.Replace(" A IN", " AAAA IN", StringComparison.Ordinal))!.Protocol);
+    }
+
+    [Fact]
+    public void Another_rpz_zone_is_not_ours()
+    {
+        Assert.Null(Parse(RealDns.Replace("[xrc-threats]", "[other]", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void A_kernel_line_names_the_address_and_the_port()
     {
