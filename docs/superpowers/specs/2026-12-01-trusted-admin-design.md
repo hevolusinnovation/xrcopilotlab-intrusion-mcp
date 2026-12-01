@@ -53,12 +53,14 @@ Un cliente non esperto o non capisce più cosa è vero, o smette di guardare. Og
 
 ### 3. File scritti dal toolkit
 - `install.sh` (e `xrc-egress`/`xrc-remediate` quando scrivono unità) registra ogni file di persistenza che scrive in un
-  manifesto root-only-writable `/var/lib/xrcopilotlab-intrusion-mcp/managed.json` (o `.tsv`): percorso, sha256, quando.
+  manifesto root-only-writable `/var/lib/xrcopilotlab-toolkit/managed.tsv`: percorso, sha256, quando.
   Leggibile dal servizio. Scrittura atomica, idempotente (sostituisce la voce dello stesso percorso).
+  *Nota d'implementazione*: non in `/var/lib/xrcopilotlab-intrusion-mcp`, che è lo `StateDirectory` del servizio e di
+  proprietà del suo utente (potrebbe sostituire un file di root lì dentro): una directory di root a parte, 0755, file 0644.
 - `AuditChecks`: una voce di persistenza il cui `Hash` è uguale a quello del manifesto per lo stesso percorso è "del
   toolkit": esclusa da `audit-persistence-new/changed`. Se l'hash differisce, resta segnalata (qualcuno ha toccato un file
   del toolkit).
-- **Finestre d'installazione**: `install.sh` scrive inizio e fine in `/var/lib/xrcopilotlab-intrusion-mcp/maintenance.log`
+- **Finestre d'installazione**: `install.sh` scrive inizio e fine in `/var/lib/xrcopilotlab-toolkit/maintenance.log`
   (una riga per evento: `start|end <UTC ISO> <versione>`). Gli alert Falco di tipo account/sudoers/persistenza dentro una
   finestra (±2 min) sono etichettati "manutenzione del toolkit": visibili, non contano per il badge COMPROMESSO né per
   gli incidenti. Una finestra `start` senza `end` vale al massimo 60 minuti.

@@ -181,12 +181,19 @@ tar -xzf xrcopilotlab-intrusion-mcp-*-linux-x64.tar.gz && cd xrcopilotlab-intrus
 
 sudo VPN_LAN=none VPN_ENDPOINT=IP_VPS \
      DASHBOARD_ALLOW="10.88.0.0/24 192.168.178.0/24 192.168.10.0/24" \
+     TRUSTED_SOURCES="IP_PUBBLICO_UFFICIO 10.88.0.0/24 192.168.10.0/24" \
      ./install.sh --with fail2ban,crowdsec,suricata,falco,wireguard,audit,remediation
 ```
 
 - `VPN_LAN=none`: il VPS non ha una rete sua, fa solo da punto d'incontro (la rete del provider resta fuori dalla VPN);
 - `VPN_ENDPOINT`: l'IP pubblico del VPS, a cui si collegano i FRITZ!Box e il telefono;
 - `DASHBOARD_ALLOW`: la pagina di monitoraggio si apre solo dalla VPN e dalle due sedi;
+- `TRUSTED_SOURCES`: gli indirizzi da cui **voi** amministrate il server (l'IP pubblico dell'ufficio, la rete della
+  VPN, la rete della sede da cui lavorate), separati da spazi o virgole, IPv4/IPv6 o reti CIDR. Non diventano mai
+  attaccanti né punti sulla mappa: i vostri accessi SSH, i blocchi del firewall e gli alert che generano compaiono a parte,
+  nel riquadro «Accessi di amministrazione» della scheda «Stato server». Un ban resta un ban. Un valore che non è un
+  indirizzo o una rete ferma l'installazione; `TRUSTED_SOURCES=none` li dimentica, senza la variabile restano quelli di
+  prima;
 - se al passo 2 mancava `/sys/kernel/btf/vmlinux`, togliete `falco` dall'elenco;
 - `audit` guarda il server stesso (account, chiavi SSH, cosa parte da solo); `remediation` installa `xrc-remediate`,
   con cui **voi** approvate le correzioni proposte da un agente (passo 12). Da sole non cambiano niente.
