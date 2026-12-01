@@ -46,7 +46,31 @@ public class FalcoParserTests
         var line = Shadow.Replace("\"user.loginname\":\"operatore\"", "\"user.loginname\":\"<NA>\"", StringComparison.Ordinal)
             .Replace("\"proc.pname\":\"sudo\"", "\"proc.pname\":\"<NA>\"", StringComparison.Ordinal);
         Assert.True(FalcoParser.TryParse(line, out var e));
-        Assert.Equal(("root", null), (e!.User, e.Parent));
+        Assert.Equal(("root", null, false), (e!.User, e.Parent, e.LoginUser));
+    }
+
+    [Fact]
+    public void The_login_account_is_marked_so_the_analysis_can_tie_it()
+    {
+        Assert.True(FalcoParser.TryParse(Shadow, out var e));
+        Assert.True(e!.LoginUser);
+    }
+
+    [Fact]
+    public void The_toolkits_own_audit_is_not_an_alert()
+    {
+        // xrcopilotlab-audit.timer runs "XrCopilotLab.Intrusion.Mcp.Server audit" every 15 minutes: it reads /etc/shadow.
+        var line = Shadow.Replace("\"proc.cmdline\":\"cat /etc/shadow\",\"proc.name\":\"cat\"",
+            "\"proc.cmdline\":\"XrCopilotLab.In audit\",\"proc.exepath\":\"/opt/xrcopilotlab-intrusion-mcp/XrCopilotLab.Intrusion.Mcp.Server\",\"proc.name\":\"XrCopilotLab.In\"", StringComparison.Ordinal);
+        Assert.Contains("/opt/xrcopilotlab-intrusion-mcp/", line, StringComparison.Ordinal);
+        Assert.False(FalcoParser.TryParse(line, out _));
+    }
+
+    [Fact]
+    public void A_program_that_only_takes_the_toolkits_name_is_still_an_alert()
+    {
+        var line = Shadow.Replace("\"proc.name\":\"cat\"", "\"proc.exepath\":\"/tmp/XrCopilotLab.In\",\"proc.name\":\"XrCopilotLab.In\"", StringComparison.Ordinal);
+        Assert.True(FalcoParser.TryParse(line, out _));
     }
 
     [Theory]
@@ -83,9 +107,25 @@ public class HostAlertLinkerTests
     private static LogEvent Login(int minute, string ip, string user) =>
         new(T0.AddMinutes(minute), LogEventKind.AcceptedLogin, LogOrigin.Auth, ip, User: user, Port: 40000, Method: "password");
 
-    private static LogEvent Falco(int minute, string rule, string tag, string? user, string command, string? parent = null, int priority = 2) =>
+    // login: the account is the one that logged in (user.loginname or SUDO_USER), not just the process owner.
+    private static LogEvent Falco(int minute, string rule, string tag, string? user, string command, string? parent = null, int priority = 2, bool login = true) =>
         new(T0.AddMinutes(minute), LogEventKind.HostAlert, LogOrigin.Falco, "", User: user, Rule: rule, Detail: $"host,{tag}",
-            Priority: priority, Command: command, Parent: parent);
+            Priority: priority, Command: command, Parent: parent, LoginUser: login && user is not null);
+
+    [Fact]
+    public void A_service_running_as_root_is_not_tied_to_roots_ssh_login()
+    {
+        // A daemon started by systemd (no loginname, no SUDO_USER) runs as root: an administrator logged in as root an
+        // hour before did not run it.
+        var events = new List<LogEvent>
+        {
+            Login(0, "192.0.2.10", "root"),
+            Falco(60, "Read sensitive file untrusted", "mitre_credential_access", "root", "backup-agent run", "systemd", login: false),
+        };
+        var alert = HostAlertLinker.Link(events).Single(e => e.Kind == LogEventKind.HostAlert);
+        Assert.False(alert.HasAddress);
+        Assert.Null(alert.LinkedBy);
+    }
 
     [Fact]
     public void What_an_intruder_did_joins_the_report_of_the_address_that_got_in()

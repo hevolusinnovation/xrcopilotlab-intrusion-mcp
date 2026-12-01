@@ -26,6 +26,12 @@ public static class FalcoParser
     private static readonly HashSet<string> Guardians = new(StringComparer.Ordinal)
         { "suricata", "Suricata-Main", "falco", "crowdsec", "fail2ban-server", "cscli", "suricata-update" };
 
+    /// <summary>
+    /// The toolkit itself (<c>install.sh</c>'s <c>APP_DIR</c>): its periodic <c>audit</c> reads <c>/etc/shadow</c> and
+    /// <c>/etc/sudoers</c> to check them. Matched on the executable's path, not on the name, which any program can take.
+    /// </summary>
+    public const string ToolkitDir = "/opt/xrcopilotlab-intrusion-mcp/";
+
     public static bool TryParse(string line, out LogEvent? parsed)
     {
         parsed = null;
@@ -42,6 +48,7 @@ public static class FalcoParser
 
             var fields = root.TryGetProperty("output_fields", out var f) && f.ValueKind == JsonValueKind.Object ? f : default;
             if (Field(fields, "proc.name") is { } process && Guardians.Contains(process)) return false;
+            if (Field(fields, "proc.exepath") is { } exe && exe.StartsWith(ToolkitDir, StringComparison.Ordinal)) return false;
             var tags = root.TryGetProperty("tags", out var t) && t.ValueKind == JsonValueKind.Array
                 ? string.Join(",", t.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()))
                 : null;
@@ -51,10 +58,12 @@ public static class FalcoParser
             // What the intruder typed or named: cleaned, and checked for text written for the AI reading the alerts.
             var command = Field(fields, "proc.cmdline");
             var path = Field(fields, "fd.name") ?? Field(fields, "fs.path.target");
+            // The account that logged in (the kernel keeps it through sudo, when it has audit), else the one sudo was run
+            // by: only these tie the alert to an SSH login. Else the one the process runs as, shown but never tied: a
+            // service started by systemd runs as root without anyone having logged in.
+            var login = Field(fields, "user.loginname") ?? Field(fields, "proc.env[SUDO_USER]");
             parsed = new LogEvent(time, LogEventKind.HostAlert, LogOrigin.Falco, client ?? "",
-                // The account that logged in (the kernel keeps it through sudo, when it has audit), else the one sudo
-                // was run by, else the one the process runs as.
-                User: UntrustedText.Clean(Field(fields, "user.loginname") ?? Field(fields, "proc.env[SUDO_USER]") ?? Field(fields, "user.name"), UntrustedText.MaxUser),
+                User: UntrustedText.Clean(login ?? Field(fields, "user.name"), UntrustedText.MaxUser),
                 Path: UntrustedText.Clean(path, UntrustedText.MaxPath),
                 Rule: rule,
                 Detail: string.IsNullOrEmpty(tags) ? null : tags,
@@ -62,7 +71,8 @@ public static class FalcoParser
                 Command: UntrustedText.Clean(command, UntrustedText.MaxCommand),
                 Parent: UntrustedText.Clean(Ancestry(fields), UntrustedText.MaxCommand),
                 LinkedBy: client is null ? null : "ssh-session",
-                Injection: UntrustedText.Injection(command) ?? UntrustedText.Injection(path));
+                Injection: UntrustedText.Injection(command) ?? UntrustedText.Injection(path),
+                LoginUser: login is not null);
             return true;
         }
         catch (JsonException)

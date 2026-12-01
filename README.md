@@ -1573,9 +1573,11 @@ signatures (priority 3 and 4) say nothing about an attacker. Every answer lists 
 | The account's last login | Below `sudo` (which clears `SSH_CLIENT`) or without it: the last SSH login, in the 12 hours before, of the account that logged in (`user.loginname`, or `SUDO_USER`) | `ssh-session` |
 
 An alert none of these explains (a cron job, a backup agent, an administrator at the console) stays **the host's**: it
-is in `intrusion_host_activity` and in the summary, not in an attacker's row. Falco's informational rules, a terminal
-opened in a container (an administrator's `docker exec`) and what the guardians do themselves (Suricata's capture
-socket) are not read.
+is in `intrusion_host_activity` and in the summary, not in an attacker's row. A service started by systemd runs as
+`root` without anyone having logged in: the process owner is shown, but never tied to `root`'s last SSH login. Falco's
+informational rules, a terminal opened in a container (an administrator's `docker exec`) and what the guardians do
+themselves (Suricata's capture socket, and the toolkit's own `audit` in `/opt/xrcopilotlab-intrusion-mcp/`, which reads
+`/etc/shadow` and `/etc/sudoers` every 15 minutes) are not read.
 
 Severity: `Critical` (login after failures, the server calling a malware controller, an address that attacked **and**
 then did something Falco reports, a miner, cleared logs, a web shell), `High` (anything else Falco reports for an
