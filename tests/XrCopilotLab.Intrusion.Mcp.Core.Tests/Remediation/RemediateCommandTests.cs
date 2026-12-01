@@ -207,7 +207,7 @@ public sealed class RemediateCommandTests : IDisposable
 
         Assert.Equal(RemediateCommand.SandboxProperties, inScript);
         Assert.Contains(RemediateCommand.SandboxProperties, p => p.StartsWith("ReadWritePaths=", StringComparison.Ordinal)
-            && p.Contains("-/var/log/nginx") && p.Contains("-/var/log/modsecurity"));
+            && p.Contains("-/var/log/nginx") && p.Contains("-/var/log/modsecurity") && p.Contains("-/etc/xrcopilotlab-egress"));
     }
 
     [Fact]

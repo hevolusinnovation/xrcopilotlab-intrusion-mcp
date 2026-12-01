@@ -108,12 +108,12 @@ public sealed class FixToolsTests : IDisposable
     }
 
     [Fact]
-    public void Catalog_lists_six_actions()
+    public void Catalog_lists_eight_actions()
     {
         var (tools, _) = Build();
         var json = System.Text.Json.JsonSerializer.Serialize(tools.FixCatalogList(), System.Text.Json.JsonSerializerOptions.Web);
         using var doc = System.Text.Json.JsonDocument.Parse(json);
-        Assert.Equal(6, doc.RootElement.GetProperty("actions").GetArrayLength());
+        Assert.Equal(8, doc.RootElement.GetProperty("actions").GetArrayLength());
         Assert.False(doc.RootElement.GetProperty("executorInstalled").GetBoolean());
     }
 

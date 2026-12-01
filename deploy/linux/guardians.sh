@@ -594,7 +594,7 @@ ProtectSystem=strict
 ProtectHome=read-only
 NoNewPrivileges=yes
 PrivateTmp=yes
-ReadWritePaths=/var/lib/xrcopilotlab-remediation -/etc/ssh/sshd_config.d -/etc/nginx -/etc/modsecurity/xrcopilotlab -/etc/apt/apt.conf.d -/var/log/nginx -/var/log/modsecurity -/run/nginx.pid
+ReadWritePaths=/var/lib/xrcopilotlab-remediation -/etc/ssh/sshd_config.d -/etc/nginx -/etc/modsecurity/xrcopilotlab -/etc/xrcopilotlab-egress -/etc/apt/apt.conf.d -/var/log/nginx -/var/log/modsecurity -/run/nginx.pid
 Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 # sandbox: end
 

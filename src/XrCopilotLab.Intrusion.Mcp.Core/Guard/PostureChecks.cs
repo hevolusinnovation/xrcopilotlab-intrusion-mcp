@@ -39,7 +39,7 @@ public static class PostureChecks
     private static readonly HashSet<string> ConfigurationIds = new(StringComparer.Ordinal)
     {
         "lab-image", "ssh-password-auth", "ssh-root-login", "fail2ban-missing", "waf-missing", "ids-rules-stale", "ids-missing",
-        "host-monitor-missing", "firewall-off", "vpn-unused-users", "vpn-endpoint-missing", "connection-temporary", "connection-tunnel-open",
+        "host-monitor-missing", "egress-dns-observe-only", "egress-ip-observe-only", "firewall-off", "vpn-unused-users", "vpn-endpoint-missing", "connection-temporary", "connection-tunnel-open",
     };
     private static readonly string[] ConfigurationPrefixes =
         ["exposed-industrial-", "exposed-service-", "exposed-ai-", "guardian-stopped-", "log-unreadable-"];
@@ -207,6 +207,18 @@ public static class PostureChecks
                     "Keep watching for a couple of weeks; if what it would have blocked contains no request of your own users, it can be switched to blocking.",
                     null));
         }
+
+        // ---- Outgoing traffic of the VPN: the filter only watches ----
+        foreach (var (name, id, what) in new[]
+        {
+            ("egress-dns", "egress-dns-observe-only", "sites"),
+            ("egress-ip", "egress-ip-observe-only", "addresses"),
+        })
+            if (g.TryGetValue(name, out var egress) && egress.Installed && egress.Mode == "detection")
+                findings.Add(new(id, nameof(Severity.Low), "network", $"The filter of malicious {what} only watches",
+                    $"The filter for the VPN's outgoing traffic is in observation mode: it logs the malicious {what} that users reach and blocks none.",
+                    "Keep watching for a week or two; if no site or address of your own users appears in the log, it can be switched to blocking. A legitimate one wrongly listed can be put in the allow list with `sudo xrc-egress allow <site>`.",
+                    null));
 
         // ---- The guardians themselves ----
         foreach (var x in facts.Guardians.Where(x => x.Installed && x.Running == false))

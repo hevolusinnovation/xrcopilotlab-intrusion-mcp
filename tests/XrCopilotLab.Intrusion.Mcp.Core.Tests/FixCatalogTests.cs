@@ -24,7 +24,7 @@ public class FixCatalogTests
     [Fact]
     public void Ids_are_unique_and_kebab_case()
     {
-        Assert.Equal(6, FixCatalog.All.Count);
+        Assert.Equal(8, FixCatalog.All.Count);
         Assert.Equal(FixCatalog.All.Count, FixCatalog.All.Select(a => a.Id).Distinct().Count());
         foreach (var a in FixCatalog.All) Assert.Matches(new Regex("^[a-z0-9]+(-[a-z0-9]+)*$"), a.Id);
     }
@@ -74,6 +74,7 @@ public class FixCatalogTests
             if (a.Risk != FixRisk.Lockout) { Assert.Null(a.ConfirmInstruction); continue; }
             Assert.Contains("sudo xrc-remediate confirm fix-0123456789ab", a.ConfirmFor("fix-0123456789ab"));
             if (a.Id.StartsWith("ssh-", StringComparison.Ordinal)) Assert.Contains("NUOVA sessione SSH", a.ConfirmInstruction);
+            else if (a.Id.StartsWith("egress-", StringComparison.Ordinal)) Assert.Contains("xrc-egress-test.invalid", a.ConfirmInstruction);
             else
             {
                 Assert.Contains("browser", a.ConfirmInstruction);

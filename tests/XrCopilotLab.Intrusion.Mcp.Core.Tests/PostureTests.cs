@@ -37,6 +37,20 @@ public class PostureTests
         Assert.Empty(PostureChecks.Evaluate(Facts(AllGood), Quiet()));
     }
 
+    [Theory]
+    [InlineData("egress-dns", "egress-dns-observe-only")]
+    [InlineData("egress-ip", "egress-ip-observe-only")]
+    public void Egress_filter_only_watching_is_a_low_network_finding(string guardian, string id)
+    {
+        var watching = PostureChecks.Evaluate(Facts([.. AllGood, G(guardian, mode: "detection")]), Quiet());
+        var f = Assert.Single(watching);
+        Assert.Equal((id, nameof(Severity.Low), "network"), (f.Id, f.Severity, f.Area));
+        Assert.True(PostureChecks.ReadsConfiguration(id));
+
+        Assert.Empty(PostureChecks.Evaluate(Facts([.. AllGood, G(guardian, mode: "blocking")]), Quiet()));
+        Assert.Empty(PostureChecks.Evaluate(Facts(AllGood), Quiet()));
+    }
+
     [Fact]
     public void Ssh_with_passwords_grows_from_medium_to_critical_with_the_evidence()
     {
