@@ -369,13 +369,13 @@ do_apply() {
   install_zone
   write_unbound_conf "$dns"
   local check
-  if check="$(unbound-checkconf 2>&1)" && systemctl reload-or-restart unbound && systemctl is-active --quiet unbound; then
+  if check="$(unbound-checkconf 2>&1)" && systemctl restart unbound && systemctl is-active --quiet unbound; then
     APPLIED_DNS="$dns"
   else
     rc=1
     warn "Unbound refused the new configuration: the previous one is put back ($(printf '%s' "$check" | grep -m1 -iE 'error|fatal' | cut -c1-200))"
     if [[ -s "$backup" ]]; then cp -p "$backup" "$UNBOUND_CONF"; else rm -f "$UNBOUND_CONF"; fi
-    systemctl reload-or-restart unbound || true
+    systemctl restart unbound || true
     APPLIED_DNS="$(conf_mode)"; DETAIL_DNS="configurazione di Unbound rifiutata"
   fi
   rm -f "$backup"
