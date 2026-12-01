@@ -299,10 +299,12 @@ zone_count() { [[ -f "$UNBOUND_ZONE" ]] && awk '$2 == "A" && $1 !~ /^\*\./ {n++}
 vpn_up() { ip -4 addr show dev "$IFACE" 2>/dev/null | grep -qF "inet $BLOCK4/"; }
 dig_a() { dig +short +time=2 +tries=1 "@$BLOCK4" "$1" A 2>/dev/null | head -n 1 || true; }
 probe_dns() {
-  local mode="$1" i got control
+  local mode="$1" got control
   vpn_up || { PROBE_DNS=skipped; DETAIL_DNS="VPN non attiva: prova rimandata"; return 0; }
-  # Unbound may take a few seconds to load a large zone after the reload.
-  for i in 1 2 3 4 5 6 7 8 9 10; do
+  # After the reload Unbound keeps answering with the old configuration until the zone is loaded again: about 12 s for
+  # 167 000 domains on a 2-vCPU VPS (seen on sentinel). Up to 90 s before calling it a failure.
+  local deadline=$((SECONDS + 90))
+  while (( SECONDS < deadline )); do
     got="$(dig_a "$TEST_DOMAIN")"; control="$(dig_a "$CONTROL_DOMAIN")"
     if [[ -n "$control" ]] && { [[ "$mode" == block && "$got" == "$BLOCK4" ]] || [[ "$mode" == observe && "$got" != "$BLOCK4" ]]; }; then
       PROBE_DNS=ok
