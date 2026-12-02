@@ -1,4 +1,5 @@
 using XrCopilotLab.Intrusion.Mcp.Core.Advice;
+using XrCopilotLab.Intrusion.Mcp.Core.Analysis;
 using XrCopilotLab.Intrusion.Mcp.Core.Guard;
 using XrCopilotLab.Intrusion.Mcp.Core.Queries;
 using XrCopilotLab.Intrusion.Mcp.Server.Advice;
@@ -35,9 +36,10 @@ public static class RestApi
             Answer(http, scope, clock, host, ct, (q, now) => q.Banned(now, Blank(jail))));
 
         api.MapGet("/attempts", (HttpContext http, QueryScope scope, TimeProvider clock, string? host, int? hours, DateTimeOffset? since, DateTimeOffset? until,
-                int? slotMinutes, string? jail, string? attackType, string? country, int? top, CancellationToken ct) =>
+                int? slotMinutes, string? jail, string? attackType, string? country, int? top, string? minLevel, CancellationToken ct) =>
+            MinLevel(minLevel) is not { } level ? Task.FromResult(BadLevel(minLevel)) :
             Answer(http, scope, clock, host, ct, (q, now) =>
-                q.Attempts(now, q.Resolve(now, hours, since, until, slotMinutes), Blank(jail), Blank(attackType), Blank(country), top ?? 20)));
+                q.Attempts(now, q.Resolve(now, hours, since, until, slotMinutes), Blank(jail), Blank(attackType), Blank(country), top ?? 20, level)));
 
         api.MapGet("/ips/{ip}", (HttpContext http, QueryScope scope, TimeProvider clock, string ip, string? host, int? hours, DateTimeOffset? since,
                 DateTimeOffset? until, CancellationToken ct) =>
@@ -47,10 +49,12 @@ public static class RestApi
                 DateTimeOffset? until, int? slotMinutes, CancellationToken ct) =>
             Answer(http, scope, clock, host, ct, (q, now) => q.SuspiciousLogins(now, q.Resolve(now, hours, since, until, slotMinutes))));
 
+        // Every level by default: the page hides the noise on the map itself (a toggle), and counts it.
         api.MapGet("/summary", (HttpContext http, QueryScope scope, TimeProvider clock, string? host, int? hours, DateTimeOffset? since,
-                DateTimeOffset? until, int? slotMinutes, int? top, CancellationToken ct) =>
+                DateTimeOffset? until, int? slotMinutes, int? top, string? minLevel, CancellationToken ct) =>
+            MinLevel(minLevel) is not { } level ? Task.FromResult(BadLevel(minLevel)) :
             Answer(http, scope, clock, host, ct, (q, now) =>
-                ForRest(q.Summary(now, q.Resolve(now, hours, since, until, slotMinutes), top ?? 10), http.Request.Headers.ContainsKey(PublicViewHeader))));
+                ForRest(q.Summary(now, q.Resolve(now, hours, since, until, slotMinutes), top ?? 10, level), http.Request.Headers.ContainsKey(PublicViewHeader))));
 
         // The trusted sources' own activity (the administrators): for the page's protected «Stato server» tab.
         api.MapGet("/admin-activity", (HttpContext http, QueryScope scope, TimeProvider clock, string? host, int? hours, DateTimeOffset? since,
@@ -187,6 +191,12 @@ public static class RestApi
             return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
         return await next(ctx);
     }
+
+    /// <summary>The <c>minLevel</c> of a REST call: empty is every level (noise and up), an unknown name is null.</summary>
+    public static ThreatLevel? MinLevel(string? value) => Blank(value) is null ? ThreatLevel.Noise : ThreatLevels.Parse(value);
+
+    private static IResult BadLevel(string? value) =>
+        Results.BadRequest(new { error = $"minLevel '{value}' is not one of noise, targeted, dangerous" });
 
     // A builder tool sends an empty value for an argument the model left out: treat it as no filter.
     private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();

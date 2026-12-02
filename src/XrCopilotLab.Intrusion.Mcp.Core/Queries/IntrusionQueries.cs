@@ -91,15 +91,25 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
         return new BannedResult(source.Hostname, source.Simulated, now, bans.Count, bans, geo.Attribution);
     }
 
-    public AttemptsResult Attempts(DateTimeOffset now, Period period, string? jail, string? attackType, string? country, int top)
+    /// <summary>The rows at <paramref name="minLevel"/> or above (all of them by default), filtered; <c>ByLevel</c>
+    /// counts the filtered rows at every level, so a caller knows what it left out.</summary>
+    public AttemptsResult Attempts(DateTimeOffset now, Period period, string? jail, string? attackType, string? country, int top,
+        ThreatLevel minLevel = ThreatLevel.Noise)
     {
         var reports = Reports(now, period)
             .Where(r => jail is null || r.Jails.Contains(jail, StringComparer.OrdinalIgnoreCase))
             .Where(r => attackType is null || r.AttackTypes.Contains(attackType, StringComparer.OrdinalIgnoreCase))
             .Where(r => country is null || string.Equals(r.Location.CountryCode, country, StringComparison.OrdinalIgnoreCase))
             .ToList();
-        return new AttemptsResult(source.Hostname, source.Simulated, period, reports.Count, reports.Take(Math.Clamp(top, 1, MaxTop)).ToList(), geo.Attribution);
+        var shown = reports.Where(r => ThreatLevels.Of(r.Level) >= minLevel).ToList();
+        return new AttemptsResult(source.Hostname, source.Simulated, period, shown.Count, shown.Take(Math.Clamp(top, 1, MaxTop)).ToList(), geo.Attribution,
+            CountLevels(reports));
     }
+
+    /// <summary>How many reports are at each level.</summary>
+    public static LevelCounts CountLevels(IReadOnlyCollection<IpReport> reports) =>
+        new(reports.Count(r => r.Level == ThreatLevels.Dangerous), reports.Count(r => r.Level == ThreatLevels.Targeted),
+            reports.Count(r => r.Level == ThreatLevels.Noise));
 
     public IpDetailResult IpDetail(DateTimeOffset now, Period period, string ip)
     {
@@ -127,7 +137,10 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
             _analyzer.SuspiciousLogins(events).Where(s => s.Time >= period.From).ToList(), geo.Attribution);
     }
 
-    public SummaryResult Summary(DateTimeOffset now, Period period, int top)
+    /// <summary>The picture of the period. <paramref name="minLevel"/> leaves the addresses below it out of
+    /// <c>TopAttackers</c> and <c>MapPoints</c> only: the totals, the counts by type and country, <c>ByLevel</c> and
+    /// <c>NoiseSummary</c> always hold every address.</summary>
+    public SummaryResult Summary(DateTimeOffset now, Period period, int top, ThreatLevel minLevel = ThreatLevel.Noise)
     {
         var events = Window(now, period);
         var inPeriod = events.Where(e => e.Time >= period.From).ToList();
@@ -150,10 +163,12 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
             .OrderByDescending(c => c.Attempts)
             .Take(20)
             .ToList();
-        var points = reports
+        var shown = reports.Where(r => ThreatLevels.Of(r.Level) >= minLevel).ToList();
+        var noise = reports.Where(r => r.Level == ThreatLevels.Noise).ToList();
+        var points = shown
             .Where(r => r.Location.Latitude is not null && r.Location.Longitude is not null)
             .Take(MaxMapPoints)
-            .Select(r => new MapPoint(r.Ip, r.Location.Latitude!.Value, r.Location.Longitude!.Value, r.Location.Country, r.Location.City, r.Severity, r.Attempts, r.AttackTypes))
+            .Select(r => new MapPoint(r.Ip, r.Location.Latitude!.Value, r.Location.Longitude!.Value, r.Location.Country, r.Location.City, r.Severity, r.Attempts, r.AttackTypes, r.Level))
             .ToList();
 
         var totals = new SummaryTotals(
@@ -173,10 +188,12 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
             inPeriod.Count(e => e.Kind == LogEventKind.EgressBlock));
 
         return new SummaryResult(source.Hostname, source.Simulated, period, totals, byType, byCountry, ThreatAnalyzer.TargetedPorts(attacks, 15),
-            reports.Take(Math.Clamp(top, 1, MaxTop)).ToList(), campaigns, suspicious, points,
+            shown.Take(Math.Clamp(top, 1, MaxTop)).ToList(), campaigns, suspicious, points,
             inPeriod.Where(e => e.Kind == LogEventKind.HostAlert).OrderByDescending(e => e.Time).Take(MaxSummaryHostAlerts)
                 .Select(ThreatAnalyzer.ToHostAlert).ToList(),
-            geo.Attribution, _analyzer.AdminActivity(inPeriod));
+            geo.Attribution, _analyzer.AdminActivity(inPeriod),
+            CountLevels(reports),
+            new NoiseSummary(noise.Count, noise.Sum(r => r.FirewallBlocks), noise.Sum(r => r.Attempts), 0));
     }
 
     /// <summary>The latest sites and addresses blocked (or, in observe mode, seen) on their way out, newest first.</summary>
