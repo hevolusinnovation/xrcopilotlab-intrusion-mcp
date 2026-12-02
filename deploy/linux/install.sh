@@ -284,7 +284,7 @@ fi
 cat <<'EOF'
 
 Installed. The server listens on 127.0.0.1:8470 only (not 8080: CrowdSec's local API is there): publish it through the nginx already on the host, with TLS,
-and allow only XRCopilotLab's outbound addresses, for example:
+and allow only XRCopilotLab's outbound addresses (and, for Claude Desktop through mcp-remote, your computer's), for example:
 
   location /intrusion-mcp/ {
       modsecurity off;                 # with --with modsecurity: don't inspect our own API

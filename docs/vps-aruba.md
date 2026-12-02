@@ -343,7 +343,11 @@ VPS, con `xrc-remediate`. Serve `remediation` nell'elenco del passo 4.
 
    La chiede sul terminale e ne salva solo l'impronta. Rilanciato con `--propose-key` la sostituisce.
 2. **Claude Desktop**: la configurazione con `mcp-remote` e questa chiave è nel README, in inglese:
-   [Connect Claude Desktop](../README.md#connect-claude-desktop). L'indirizzo è quello del passo 10.
+   [Connect Claude Desktop](../README.md#connect-claude-desktop). L'indirizzo è quello del passo 10, senza la porta
+   8470 (il toolkit ascolta solo su 127.0.0.1). Se il sito del dominio inoltra tutto alla pagina di monitoraggio,
+   aggiungete al blocco 443 la `location = /mcp` del README: la pagina risponde 404 su `/mcp` apposta. Il sito deve
+   far entrare l'indirizzo del vostro computer (ufficio o VPN). Non usate *Impostazioni › Connettori* di Claude: quei
+   connettori chiamano dai server di Anthropic, non mandano la chiave e vengono respinti (403).
 3. **Decidere**, collegati al VPS:
 
    ```bash
@@ -382,5 +386,6 @@ poter raggiungere Quad9 sulla porta 853 (TLS): se `xrc-egress status` dice che �
 | `xrc-vpn list` dice *never* per una sede | Che il file sia stato importato nel FRITZ!Box giusto; UDP 51820 aperto su UFW e sul firewall del pannello (`sudo ufw status`); la riga `Address` (passo 7) |
 | Le sedi sono collegate ma non si vedono | Che le reti siano diverse (passo 5); `xrc-vpn reissue casa-fritz` dopo l'aggiunta dell'ufficio; la regola `ufw route allow in on wgxrc out on wgxrc` (passo 3); il firewall dei PC (Windows non risponde al ping da altre reti finché non lo si permette) |
 | La pagina https://10.88.0.1:8471 non si apre | La regola UFW sulla porta 8471 (passo 3); `DASHBOARD_ALLOW` con le reti delle sedi (passo 4) |
+| Claude Desktop non raggiunge il server | Nel log di nginx: 404 su `/mcp` = manca la `location = /mcp` nel sito del dominio (passo 12); 403 = l'indirizzo del computer non è tra gli `allow`; 401 = arriva al toolkit, la chiave è sbagliata |
 | Non riesco più a entrare in SSH | Dalla console web del pannello Aruba entrate e controllate `/etc/ssh/sshd_config.d/10-sicurezza.conf` e `sudo ufw status` |
 | Falco non parte | Il kernel del VPS non ha BTF (`ls /sys/kernel/btf/vmlinux`): rilanciate l'installazione senza `falco`, o scegliete il piano O2A4 |
