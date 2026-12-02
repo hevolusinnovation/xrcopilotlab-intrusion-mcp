@@ -377,6 +377,132 @@ public class ThreatLevelTests
         Assert.Equal(8, rest.MapPoints.Count);
     }
 
+    // ---- round 1: WAF successes, accepted logins, invariants, codes ----
+
+    private static LogEvent Waf(double minute, string ip, string path, int status, string families, string method = "POST") =>
+        new(T0.AddMinutes(minute), LogEventKind.WafAlert, LogOrigin.ModSecurity, ip, Method: method, Path: path, Status: status,
+            Rule: "SQL Injection Attack Detected via libinjection", Detail: families, SignatureId: 942100, Score: 10);
+
+    private static LogEvent KeyLogin(double minute, string ip, string user) =>
+        new(T0.AddMinutes(minute), LogEventKind.AcceptedLogin, LogOrigin.Auth, ip, User: user, Port: 40000, Method: "publickey");
+
+    [Fact]
+    public void A_waf_exploit_answered_200_is_dangerous_and_answered_403_is_not()
+    {
+        var passed = Only([Waf(0, "203.0.113.80", "/login", 200, "sql-injection")]);
+        Assert.Equal("dangerous", passed.Level);
+        var e = passed.Explanation![0];
+        Assert.Equal(("exploit-succeeded", "/login", 200), (e.Code, e.Path, e.Status));
+
+        Assert.NotEqual("dangerous", Only([Waf(0, "203.0.113.81", "/login", 403, "sql-injection")]).Level);
+    }
+
+    [Theory]
+    [InlineData("command-injection")]
+    [InlineData("path-traversal")]
+    [InlineData("java-injection")]
+    [InlineData("xss,command-injection")]
+    public void Every_exploit_family_the_waf_lets_through_is_dangerous(string families) =>
+        Assert.Equal("dangerous", Only([Waf(0, "203.0.113.82", "/api", 200, families)]).Level);
+
+    [Theory]
+    [InlineData("scanner-agent")]
+    [InlineData("xss")]
+    [InlineData("protocol-violation")]
+    public void A_waf_hit_that_is_not_an_exploit_answered_200_is_not_dangerous(string families) =>
+        Assert.NotEqual("dangerous", Only([Waf(0, "203.0.113.83", "/wp-login.php", 200, families)]).Level);
+
+    [Fact]
+    public void A_successful_login_with_hostile_activity_is_never_noise()
+    {
+        // A key after two failures is not a guessed password, but the address that tried passwords got in.
+        var r = Only([Fail(0, "203.0.113.84", "deploy"), Fail(1, "203.0.113.84", "deploy"), Web(2, "203.0.113.84", "/.env", 404, "env-file"),
+            KeyLogin(3, "203.0.113.84", "deploy")]);
+
+        Assert.Equal("targeted", r.Level);
+        var e = r.Explanation![0];
+        Assert.Equal(("login-accepted", "deploy", "publickey"), (e.Code, e.User, e.Method));
+    }
+
+    [Fact]
+    public void A_successful_login_keeps_a_dangerous_address_dangerous()
+    {
+        var r = Only([Web(0, "203.0.113.85", "/.env", 200, "env-file"), KeyLogin(3, "203.0.113.85", "deploy")]);
+
+        Assert.Equal("dangerous", r.Level);
+        Assert.Contains(r.Explanation!, e => e.Code == "exploit-succeeded");
+    }
+
+    /// <summary>Noise of every kind, piled on an address: it must never pull a level down.</summary>
+    private static IEnumerable<LogEvent> Background(string ip) =>
+        Enumerable.Range(0, 30).Select(i => Block(i * 0.1, ip, 20 + i))
+            .Append(Web(4, ip, "/.env", 404, "env-file"))
+            .Append(Web(5, ip, "/x?id=1%20union%20select", 403, "sql-injection"));
+
+    [Fact]
+    public void An_address_with_a_ban_is_never_noise()
+    {
+        foreach (var jail in new[] { "sshd", "nginx-botsearch", "recidive" })
+            Assert.Equal("targeted", Only(Background("203.0.113.86").Append(new LogEvent(T0.AddMinutes(6), LogEventKind.Ban, LogOrigin.Fail2ban, "203.0.113.86", Jail: jail))).Level);
+        Assert.Equal("targeted", Only(Background("203.0.113.87").Append(
+            new LogEvent(T0.AddMinutes(6), LogEventKind.CrowdsecDecision, LogOrigin.Crowdsec, "203.0.113.87", Rule: "crowdsecurity/http-probing", Detail: "4h ban"))).Level);
+    }
+
+    public static TheoryData<string> AlwaysDangerous => new() { "host-activity", "c2", "login-after-failures", "exploit-succeeded", "waf-succeeded" };
+
+    [Theory]
+    [MemberData(nameof(AlwaysDangerous))]
+    public void What_got_through_is_always_dangerous_whatever_else_happened(string what)
+    {
+        const string ip = "203.0.113.88";
+        var events = Background(ip).Append(new LogEvent(T0.AddMinutes(7), LogEventKind.Ban, LogOrigin.Fail2ban, ip, Jail: "sshd")).ToList();
+        events.AddRange(what switch
+        {
+            "host-activity" => [new LogEvent(T0.AddMinutes(9), LogEventKind.HostAlert, LogOrigin.Falco, ip, Rule: "Drop and execute new binary in container",
+                Priority: 1, LinkedBy: "web-exploit")],
+            "c2" => [new LogEvent(T0.AddMinutes(9), LogEventKind.IdsAlert, LogOrigin.Suricata, ip, Rule: "ET CNC Known Command and Control", Detail: "A Network Trojan was detected",
+                Priority: 1, Outbound: true)],
+            "login-after-failures" => Enumerable.Range(0, 4).Select(i => Fail(10 + i, ip, "operatore")).Append(Login(15, ip, "operatore")),
+            "exploit-succeeded" => [Web(9, ip, "/shell.php?cmd=;id", 200, "command-injection")],
+            _ => [Waf(9, ip, "/search", 200, "sql-injection")],
+        });
+
+        var r = Only(events);
+        Assert.Equal("dangerous", r.Level);
+        Assert.Equal(what == "waf-succeeded" ? "exploit-succeeded" : what, r.Explanation![0].Code);
+    }
+
+    [Fact]
+    public void Every_code_the_classifier_emits_is_one_the_page_knows()
+    {
+        IEnumerable<LogEvent>[] scenarios =
+        [
+            Background("203.0.113.90"),
+            Enumerable.Range(0, 213).Select(i => Web(i * 0.2, "203.0.113.91", "/wp-login.php", 404, "wordpress")),
+            Enumerable.Range(0, 12).Select(i => Fail(i * 0.5, "203.0.113.92")),
+            [Fail(0, "203.0.113.93"), Fail(1, "203.0.113.93")],
+            Enumerable.Range(0, 6).Select(i => Web(i * 20, "203.0.113.94", "/.env", 404, "env-file")),
+            [Web(0, "203.0.113.95", "/cgi-bin/../../etc/passwd", 500, "path-traversal"), Web(1, "203.0.113.95", "/", 200, "scanner-agent")],
+            [Web(0, "203.0.113.96", "/.env", 200, "env-file"), KeyLogin(1, "203.0.113.96", "deploy")],
+            [Waf(0, "203.0.113.97", "/a", 403, "sql-injection")],
+            [Web(0, "203.0.113.98", "/", 429, "rate-limited"), Web(1, "203.0.113.98", "/x", 404, WebProbeRulesInjection)],
+            [new LogEvent(T0, LogEventKind.IdsAlert, LogOrigin.Suricata, "203.0.113.99", Rule: "ET SCAN Nmap", Detail: "Attempted Information Leak", Priority: 2)],
+            [new LogEvent(T0, LogEventKind.IdsAlert, LogOrigin.Suricata, "203.0.113.100", Rule: "ET SCADA Modbus write", Protocol: "modbus", Priority: 2)],
+            [new LogEvent(T0, LogEventKind.IdsAlert, LogOrigin.Suricata, "203.0.113.101", Rule: "ET DROP Dshield Block Listed Source", Priority: 2)],
+            [new LogEvent(T0, LogEventKind.CrowdsecAlert, LogOrigin.Crowdsec, "203.0.113.102", Rule: "crowdsecurity/ssh-bf", Detail: "6 events over 3s"),
+             new LogEvent(T0, LogEventKind.Found, LogOrigin.Fail2ban, "203.0.113.102", Jail: "postfix-sasl")],
+        ];
+        var events = scenarios.SelectMany(x => x)
+            .Concat(Enumerable.Range(1, 10).SelectMany(i => new[] { Fail(i * 30, $"192.0.2.{i}", "scada"), Fail(i * 30 + 20, $"192.0.2.{i}", "scada") }))
+            .OrderBy(e => e.Time).ToList();
+
+        var emitted = Analyzer(geo: new FixedGeo("BR")).Reports(events, []).SelectMany(r => r.Explanation!).Select(e => e.Code).Distinct().ToList();
+        Assert.True(emitted.Count >= 15, string.Join(", ", emitted));
+        Assert.All(emitted, code => Assert.Contains(code, ThreatClassifier.Codes));
+    }
+
+    private const string WebProbeRulesInjection = Parsing.WebProbeRules.PromptInjectionRule;
+
     private sealed class FixedGeo(string country) : IGeoLocator
     {
         public GeoLocation Locate(string ip) => new(GeoLocation.Public, country, country, "City", 10, 20);

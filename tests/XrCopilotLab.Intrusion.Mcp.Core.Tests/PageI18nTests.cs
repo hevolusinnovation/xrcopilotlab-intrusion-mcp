@@ -13,11 +13,11 @@ public partial class PageI18nTests
     public static readonly string[] LevelKeys =
     [
         "lvl_dangerous", "lvl_targeted", "lvl_noise", "lvlHint_dangerous", "lvlHint_targeted", "lvlHint_noise",
-        "chipAll", "thLevel", "thWhy", "showNoise", "noiseLine", "flagCompromisedWhat", "what_c2", "what_host",
+        "chipAll", "chipShown", "thLevel", "thWhy", "showNoise", "noiseLine", "flagCompromisedWhat", "what_c2", "what_host",
         "ex_scan_ports", "ex_probe_files_not_found", "ex_probe_pages", "ex_login_rejected", "ex_login_bruteforce_rejected",
         "ex_exploit_rejected", "ex_exploit_path_exists", "ex_exploit_succeeded", "ex_blacklisted", "ex_banned", "ex_repeated",
         "ex_login_after_failures", "ex_login_unexpected_country", "ex_host_activity", "ex_c2", "ex_prompt_injection",
-        "ex_prompt_injection_delivered", "ex_campaign", "ex_ids", "ex_waf_alerts", "ex_flood", "ex_ics_commands", "ex_other",
+        "ex_prompt_injection_delivered", "ex_campaign", "ex_ids", "ex_waf_alerts", "ex_flood", "ex_ics_commands", "ex_login_accepted", "ex_other",
     ];
 
     private static string Page()

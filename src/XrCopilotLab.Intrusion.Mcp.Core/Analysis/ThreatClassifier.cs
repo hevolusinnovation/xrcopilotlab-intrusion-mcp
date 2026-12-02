@@ -11,13 +11,15 @@ namespace XrCopilotLab.Intrusion.Mcp.Core.Analysis;
 /// worked out about them come in as data.
 /// <list type="bullet">
 /// <item><b>dangerous</b>: an exploit or a sensitive file answered 2xx (up to <see cref="IntrusionPolicy.SucceededStatusMax"/>),
+/// in nginx's log or in a WAF alert of an exploit family,
 /// a suspicious login (after failures, from an unexpected country), activity inside the host tied to it, the host
 /// calling it (C2 or any outbound IDS alert), text for an AI delivered in a request body the site answered 2xx.</item>
 /// <item><b>targeted</b>: login failures (SSH, web, mail) from <see cref="IntrusionPolicy.MediumAttempts"/> or a
-/// distributed campaign, an exploit or a sensitive file against a path that exists (answered, but not 2xx/3xx and not
+/// distributed campaign, an exploit or a sensitive file against a path that exists (answered, but not a success and not
 /// 400/403/404/410/429/444), <see cref="IntrusionPolicy.TargetedMinRequests"/> attack requests, requests spread over
 /// <see cref="IntrusionPolicy.TargetedMinSpanMinutes"/>, a blacklist (a CrowdSec alert, a reputation signature), a ban
-/// (fail2ban, CrowdSec), text written for the AI, commands to an industrial protocol.</item>
+/// (fail2ban, CrowdSec), text written for the AI, commands to an industrial protocol, a successful login (any method)
+/// from an address that also did something hostile.</item>
 /// <item><b>noise</b>: the rest: closed ports, pages that do not exist, refused exploits, a few login tries.</item>
 /// </list>
 /// </summary>
@@ -29,8 +31,10 @@ public static partial class ThreatClassifier
         "c2", "host-activity", "login-after-failures", "login-unexpected-country", "exploit-succeeded", "prompt-injection-delivered",
         "exploit-path-exists", "login-bruteforce-rejected", "campaign", "blacklisted", "banned", "repeated", "prompt-injection",
         "ics-commands", "probe-files-not-found", "probe-pages", "exploit-rejected", "waf-alerts", "login-rejected", "flood",
-        "scan-ports", "ids", "other",
+        "scan-ports", "ids", "login-accepted", "other",
     ];
+
+    private static readonly HashSet<string> CodeSet = [.. Codes];
 
     public const int MaxExplanations = 2;
 
@@ -41,6 +45,12 @@ public static partial class ThreatClassifier
     // The web rules (WebProbeRules) that carry an attack whose success matters: exploits, and files that must never be served.
     private static readonly HashSet<string> ExploitRules = ["log4shell", "path-traversal", "sql-injection", "command-injection", "phpunit-rce"];
     private static readonly HashSet<string> SensitiveFileRules = ["env-file", "git-repository", "backup-file", "web-shell"];
+
+    /// <summary>The WAF's attack families (ModSecurityParser) that are an exploit in the same sense as <see cref="ExploitRules"/>:
+    /// SQL and command injection, traversal/LFI, and the code-execution families (RFI, PHP, Java such as Log4Shell). A WAF
+    /// alert of one of them answered 2xx is an exploit that got through. XSS, generic, scanner and protocol hits are not.</summary>
+    private static readonly HashSet<string> WafExploitFamilies =
+        [.. ExploitRules, "remote-file-inclusion", "php-injection", "java-injection"];
 
     /// <summary>What the analyzer knows about one address besides its events.</summary>
     public sealed record Context(
@@ -53,7 +63,12 @@ public static partial class ThreatClassifier
     public static (ThreatLevel Level, IReadOnlyList<Explanation> Explanation) Classify(IntrusionPolicy policy, IReadOnlyList<LogEvent> events, Context context)
     {
         var facts = new List<(int Rank, ThreatLevel Level, Explanation Fact)>();
-        void Add(int rank, ThreatLevel level, Explanation fact) => facts.Add((rank, level, fact));
+        void Add(int rank, ThreatLevel level, Explanation fact)
+        {
+            // A code the page has no sentence for would show up raw: Codes is the contract, checked here and by the tests.
+            if (!CodeSet.Contains(fact.Code)) throw new InvalidOperationException($"explanation code '{fact.Code}' is not in ThreatClassifier.Codes");
+            facts.Add((rank, level, fact));
+        }
 
         var web = events.Where(e => e.Kind == LogEventKind.WebRequest && e.Rule is not null).ToList();
         var waf = events.Where(e => e.Kind == LogEventKind.WafAlert).ToList();
@@ -78,8 +93,13 @@ public static partial class ThreatClassifier
         bool WasRefused(LogEvent e) => e.Status is null || Refused.Contains(e.Status.Value) || e.Status < 200;
 
         var succeeded = web.Where(e => IsAttack(e) && Succeeded(e)).ToList();
-        if (succeeded.Count > 0)
-            Add(4, ThreatLevel.Dangerous, new Explanation("exploit-succeeded", Count: succeeded.Count, Path: succeeded[0].Path, Status: succeeded[0].Status));
+        // The WAF sees what nginx's patterns do not (POST bodies): in detection-only mode, an exploit it answered 2xx went through.
+        var wafSucceeded = waf.Where(e => Succeeded(e) && (e.Detail ?? "").Split(',').Any(WafExploitFamilies.Contains)).ToList();
+        if (succeeded.Count + wafSucceeded.Count > 0)
+        {
+            var first = succeeded.Concat(wafSucceeded).OrderBy(e => e.Time).First();
+            Add(4, ThreatLevel.Dangerous, new Explanation("exploit-succeeded", Count: succeeded.Count + wafSucceeded.Count, Path: first.Path, Status: first.Status));
+        }
 
         var injections = events.Where(e => e.Injection is not null && e.Kind != LogEventKind.InvalidUser).ToList();
         if (injections.Count == 0) injections = events.Where(e => e.Injection is not null).ToList();
@@ -88,6 +108,12 @@ public static partial class ThreatClassifier
             Add(5, ThreatLevel.Dangerous, new Explanation("prompt-injection-delivered", Count: delivered));
 
         // ---- targeted: it really worked on this server ----
+        // An address that attacked and also logged in is never noise, whatever the method: a person must look at it.
+        var accepted = events.Where(e => e.Kind == LogEventKind.AcceptedLogin).ToList();
+        var hostile = context.Types.Count > 0 || failures.Count > 0 || web.Count > 0 || waf.Count > 0 || found.Count > 0 || ids.Count > 0
+            || blocks.Count > 0 || events.Any(e => e.Kind is LogEventKind.CrowdsecAlert or LogEventKind.CrowdsecDecision || e.IsBanStart);
+        if (accepted.Count > 0 && hostile)
+            Add(9, ThreatLevel.Targeted, new Explanation("login-accepted", Count: accepted.Count, User: accepted[^1].User, Method: accepted[^1].Method));
         var exists = web.Where(e => IsAttack(e) && !Succeeded(e) && !WasRefused(e)).ToList();
         if (exists.Count > 0)
             Add(10, ThreatLevel.Targeted, new Explanation("exploit-path-exists", Count: exists.Count, Path: exists[0].Path, Status: exists[0].Status));

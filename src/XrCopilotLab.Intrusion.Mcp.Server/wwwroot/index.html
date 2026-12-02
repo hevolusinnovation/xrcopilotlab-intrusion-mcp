@@ -443,7 +443,7 @@ const UI = {
     lvlHint_dangerous: "Qualcosa è passato: un attacco con risposta 2xx, un accesso sospetto, attività dentro il server, il server che lo chiama.",
     lvlHint_targeted: "Ha provato davvero qualcosa su questo server: forza bruta oltre la soglia, exploit verso pagine che esistono, ore di richieste, lista nera, ban.",
     lvlHint_noise: "Scansioni automatiche respinte o senza esito: porte chiuse, pagine che non esistono, pochi tentativi. Nessun accesso.",
-    chipAll: "tutti", thLevel: "Livello", thWhy: "Cosa è successo",
+    chipAll: "tutti", chipShown: (n, m) => `${n}, mostrati ${m}`, thLevel: "Livello", thWhy: "Cosa è successo",
     showNoise: (n) => `mostra il rumore (${n})`,
     noiseLine: (n, b) => `Rumore di fondo: ${n} ${n === 1 ? "indirizzo" : "indirizzi"}, ${b} ${b === 1 ? "blocco" : "blocchi"} del firewall, nessuno è passato`,
     flagCompromisedWhat: (w) => `compromesso: ${w}`, what_c2: "chiama un C2", what_host: "attività nel server",
@@ -451,7 +451,8 @@ const UI = {
     ex_probe_files_not_found: (e) => e.count === 1 ? `ha cercato ${e.path}: non c'è` : `ha cercato file come ${e.path}: ${e.count} richieste, nessuno trovato`,
     ex_probe_pages: (e) => `${e.count} ${e.count === 1 ? "richiesta" : "richieste"} da scanner, come ${e.path}`,
     ex_login_rejected: (e) => `${e.count} ${e.count === 1 ? "tentativo" : "tentativi"} di accesso a ${e.where}, ${e.count === 1 ? "respinto" : "respinti"}`,
-    ex_login_bruteforce_rejected: (e) => `${e.count} richieste a ${e.where}, tutte respinte`,
+    ex_login_bruteforce_rejected: (e) => e.isPath ? `${e.count} richieste a ${e.where}, tutte respinte` : `${e.count} tentativi di accesso ${e.where}, tutti respinti`,
+    ex_login_accepted: (e) => `è entrato come ${e.user}${e.method ? ` (${e.method})` : ""} dopo aver attaccato: da controllare`,
     ex_exploit_rejected: (e) => e.count === 1 ? "un exploit, respinto" : `${e.count} exploit, tutti respinti`,
     ex_exploit_path_exists: (e) => `exploit verso ${e.path}, che esiste (risposta ${e.status})`,
     ex_exploit_succeeded: (e) => `la pagina ${e.path} ha risposto ${e.status} a un attacco`,
@@ -545,7 +546,7 @@ const UI = {
     lvlHint_dangerous: "Something got through: an attack answered 2xx, a suspicious login, activity inside the host, the host calling it.",
     lvlHint_targeted: "It really worked on this host: brute force over the threshold, exploits against pages that exist, hours of requests, a blacklist, a ban.",
     lvlHint_noise: "Automatic scans refused or with no result: closed ports, pages that do not exist, a few tries. No access.",
-    chipAll: "all", thLevel: "Level", thWhy: "What happened",
+    chipAll: "all", chipShown: (n, m) => `${n}, showing ${m}`, thLevel: "Level", thWhy: "What happened",
     showNoise: (n) => `show noise (${n})`,
     noiseLine: (n, b) => `Background noise: ${n} ${n === 1 ? "address" : "addresses"}, ${b} firewall ${b === 1 ? "block" : "blocks"}, none got through`,
     flagCompromisedWhat: (w) => `compromised: ${w}`, what_c2: "calls a C2", what_host: "activity inside",
@@ -553,7 +554,8 @@ const UI = {
     ex_probe_files_not_found: (e) => e.count === 1 ? `looked for ${e.path}: not there` : `looked for files like ${e.path}: ${e.count} requests, none found`,
     ex_probe_pages: (e) => `${e.count} scanner ${e.count === 1 ? "request" : "requests"}, such as ${e.path}`,
     ex_login_rejected: (e) => `${e.count} login ${e.count === 1 ? "try" : "tries"} on ${e.where}, refused`,
-    ex_login_bruteforce_rejected: (e) => `${e.count} requests to ${e.where}, all refused`,
+    ex_login_bruteforce_rejected: (e) => e.isPath ? `${e.count} requests to ${e.where}, all refused` : `${e.count} ${e.where} login attempts, all rejected`,
+    ex_login_accepted: (e) => `logged in as ${e.user}${e.method ? ` (${e.method})` : ""} after attacking: check it`,
     ex_exploit_rejected: (e) => e.count === 1 ? "one exploit, refused" : `${e.count} exploits, all refused`,
     ex_exploit_path_exists: (e) => `exploit against ${e.path}, which exists (answer ${e.status})`,
     ex_exploit_succeeded: (e) => `the page ${e.path} answered ${e.status} to an attack`,
@@ -600,7 +602,7 @@ function explain(r) {
     const path = e.path ? `<code>${esc(short(e.path))}</code>` : "";
     const service = { ssh: "SSH", web: "web", mail: "mail" }[e.service] || esc(e.service || "");
     return t(key, { count: Number(e.count) || 0, status: Number(e.status) || "", minutes: Number(e.minutes) || 0, path,
-      where: path || service, user: esc(e.user || ""), country: esc(e.country || ""), source: SOURCES[e.source] || esc(e.source || "") });
+      where: path || service, isPath: !!path, method: esc(e.method || ""), user: esc(e.user || ""), country: esc(e.country || ""), source: SOURCES[e.source] || esc(e.source || "") });
   }).join("; ");
 }
 // The noise on the map: hidden by default, the choice remembered in this browser.
@@ -723,8 +725,12 @@ function drawTable(summary, bannedIps) {
   const list = summary.topAttackers || [];
   const counts = summary.byLevel || Object.fromEntries(LEVELS.map(l => [l, list.filter(r => levelOf(r) === l).length]));
   const total = LEVELS.reduce((n, l) => n + (Number(counts[l]) || 0), 0);
-  const chip = (key, label, n, color, hint) => `<button class="chip${tableLevel === key ? " on" : ""}" data-level="${key}"${hint ? ` title="${esc(hint)}"` : ""}>` +
-    `${color ? `<i style="background:${color}"></i>` : ""}${esc(label)} (${Number(n) || 0})</button>`;
+  // The counts are every address of the period; the table holds the first 100: say so when a level has more.
+  const chip = (key, label, n, color, hint) => {
+    const count = Number(n) || 0, rows = key === "all" ? list.length : list.filter(r => levelOf(r) === key).length;
+    return `<button class="chip${tableLevel === key ? " on" : ""}" data-level="${key}"${hint ? ` title="${esc(hint)}"` : ""}>` +
+      `${color ? `<i style="background:${color}"></i>` : ""}${esc(label)} (${rows < count ? esc(t("chipShown", count, rows)) : count})</button>`;
+  };
   $("chips").innerHTML = chip("all", t("chipAll"), total) +
     LEVELS.map(l => chip(l, t("lvl_" + l), counts[l], levelColor(l), t("lvlHint_" + l))).join("");
   $("chips").querySelectorAll(".chip").forEach(b => b.onclick = () => { tableLevel = b.dataset.level; drawTable(last.summary, last.bannedIps); });

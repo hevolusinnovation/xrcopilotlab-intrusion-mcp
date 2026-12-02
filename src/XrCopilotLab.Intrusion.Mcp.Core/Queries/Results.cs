@@ -65,7 +65,7 @@ public sealed record UntrustedFields(IReadOnlyList<string> Fields, string Note)
 /// <c>exploit-rejected</c>, <c>exploit-path-exists</c>, <c>exploit-succeeded</c>, <c>blacklisted</c>, <c>banned</c>,
 /// <c>repeated</c>, <c>login-after-failures</c>, <c>login-unexpected-country</c>, <c>host-activity</c>, <c>c2</c>,
 /// <c>prompt-injection</c>, <c>prompt-injection-delivered</c>, <c>campaign</c>, <c>ids</c>, <c>waf-alerts</c>,
-/// <c>flood</c>, <c>ics-commands</c>, <c>other</c>. <c>Path</c> and <c>User</c> are the attacker's text.
+/// <c>flood</c>, <c>ics-commands</c>, <c>login-accepted</c>, <c>other</c>. <c>Path</c> and <c>User</c> are the attacker's text.
 /// </summary>
 public sealed record Explanation(
     string Code,
@@ -76,7 +76,8 @@ public sealed record Explanation(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Service = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Source = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Country = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Minutes = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Minutes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Method = null);
 
 /// <summary>How many addresses of the period are at each threat level.</summary>
 public sealed record LevelCounts(int Dangerous, int Targeted, int Noise);
