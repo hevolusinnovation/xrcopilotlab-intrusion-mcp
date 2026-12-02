@@ -95,7 +95,7 @@ public class ThreatLevelTests
     }
 
     [Fact]
-    public void A_blacklisted_address_is_targeted()
+    public void A_crowdsec_probing_alert_alone_leaves_a_scanner_noise_but_says_so()
     {
         var events = new List<LogEvent>
         {
@@ -104,12 +104,12 @@ public class ThreatLevelTests
         };
 
         var r = Only(events);
-        Assert.Equal("targeted", r.Level);
+        Assert.Equal("noise", r.Level);
         Assert.Contains(r.Explanation!, e => e.Code == "blacklisted" && e.Source == "crowdsec");
     }
 
     [Fact]
-    public void A_known_malicious_source_from_the_ids_is_blacklisted()
+    public void A_known_malicious_source_from_the_ids_is_blacklisted_but_still_noise()
     {
         var events = new List<LogEvent>
         {
@@ -117,7 +117,7 @@ public class ThreatLevelTests
         };
 
         var r = Only(events);
-        Assert.Equal("targeted", r.Level);
+        Assert.Equal("noise", r.Level);
         Assert.Contains(r.Explanation!, e => e.Code == "blacklisted" && e.Source == "ids");
     }
 
@@ -205,7 +205,8 @@ public class ThreatLevelTests
         Assert.Equal("dangerous", served.Level);
 
         var redirected = new[] { Web(0, "203.0.113.42", "/.env", 301, "env-file") };
-        Assert.Equal("targeted", Only(redirected).Level);
+        // A redirect (port 80 sends everything to HTTPS) says nothing about the path: noise.
+        Assert.Equal("noise", Only(redirected).Level);
         Assert.Equal("dangerous", Only(redirected, new IntrusionPolicy { SucceededStatusMax = 399 }).Level);
     }
 
@@ -445,7 +446,7 @@ public class ThreatLevelTests
         foreach (var jail in new[] { "sshd", "nginx-botsearch", "recidive" })
             Assert.Equal("targeted", Only(Background("203.0.113.86").Append(new LogEvent(T0.AddMinutes(6), LogEventKind.Ban, LogOrigin.Fail2ban, "203.0.113.86", Jail: jail))).Level);
         Assert.Equal("targeted", Only(Background("203.0.113.87").Append(
-            new LogEvent(T0.AddMinutes(6), LogEventKind.CrowdsecDecision, LogOrigin.Crowdsec, "203.0.113.87", Rule: "crowdsecurity/http-probing", Detail: "4h ban"))).Level);
+            new LogEvent(T0.AddMinutes(6), LogEventKind.CrowdsecDecision, LogOrigin.Crowdsec, "203.0.113.87", Rule: "crowdsecurity/ssh-bf", Detail: "4h ban"))).Level);
     }
 
     public static TheoryData<string> AlwaysDangerous => new() { "host-activity", "c2", "login-after-failures", "exploit-succeeded", "waf-succeeded" };
@@ -502,6 +503,119 @@ public class ThreatLevelTests
     }
 
     private const string WebProbeRulesInjection = Parsing.WebProbeRules.PromptInjectionRule;
+
+    // ---- real data: scans are noise even when CrowdSec bans them, info alerts are not C2, a redirect is not a path ----
+
+    private static LogEvent Crowdsec(double minute, string ip, string scenario, bool decision = false) => decision
+        ? new(T0.AddMinutes(minute), LogEventKind.CrowdsecDecision, LogOrigin.Crowdsec, ip, Rule: scenario, Detail: "4h ban")
+        : new(T0.AddMinutes(minute), LogEventKind.CrowdsecAlert, LogOrigin.Crowdsec, ip, Rule: scenario, Detail: "11 events over 2s");
+
+    private static LogEvent Outbound(double minute, string ip, string signature, string category) =>
+        new(T0.AddMinutes(minute), LogEventKind.IdsAlert, LogOrigin.Suricata, ip, Rule: signature, Detail: category, Priority: 2, Outbound: true, Protocol: "dns");
+
+    [Theory]
+    [InlineData("crowdsecurity/http-probing")]
+    [InlineData("crowdsecurity/http-crawl-non_statics")]
+    [InlineData("crowdsecurity/http-sensitive-files")]
+    [InlineData("crowdsecurity/http-open-proxy")]
+    [InlineData("crowdsecurity/http-bad-user-agent")]
+    [InlineData("crowdsecurity/http-path-traversal-probing")]
+    [InlineData("crowdsecurity/http-sqli-probing")]
+    public void A_scanner_banned_by_crowdsec_for_a_scan_scenario_is_noise(string scenario)
+    {
+        var r = Only([
+            Web(0, "203.0.113.110", "/.git/config", 404, "git-repository"),
+            Web(1, "203.0.113.110", "/.env", 404, "env-file"),
+            Crowdsec(2, "203.0.113.110", scenario),
+            Crowdsec(2, "203.0.113.110", scenario, decision: true),
+        ]);
+
+        Assert.Equal("noise", r.Level);
+        Assert.DoesNotContain(r.Explanation!, e => e.Code == "banned");
+    }
+
+    [Theory]
+    [InlineData("crowdsecurity/ssh-bf")]
+    [InlineData("crowdsecurity/ssh-slow-bf")]
+    [InlineData("crowdsecurity/http-bf-wordpress_bf")]
+    [InlineData("crowdsecurity/http-generic-bf")]
+    [InlineData("crowdsecurity/http-cve-2021-41773")]
+    [InlineData("crowdsecurity/vpatch-CVE-2023-22515")]
+    [InlineData("crowdsecurity/http-backdoors-attempts")]
+    public void A_crowdsec_brute_force_or_exploit_scenario_makes_an_address_targeted(string scenario)
+    {
+        var r = Only([Fail(0, "203.0.113.111"), Fail(1, "203.0.113.111"), Crowdsec(2, "203.0.113.111", scenario), Crowdsec(2, "203.0.113.111", scenario, decision: true)]);
+
+        Assert.Equal("targeted", r.Level);
+        Assert.Contains(r.Explanation!, e => e.Code == "banned" && e.Source == "crowdsec");
+    }
+
+    [Theory]
+    [InlineData("ET INFO External IP Lookup Domain in DNS Lookup (ipwho .is)", "Potentially Bad Traffic")]
+    [InlineData("ET INFO External IP Lookup Domain (ipify .org) in DNS Lookup", "Misc activity")]
+    [InlineData("ET HUNTING curl User-Agent to Dotted Quad", "Potentially Bad Traffic")]
+    [InlineData("ET INFO Suspicious Domain (*.icu) in TLS SNI", "Potentially Bad Traffic")]
+    [InlineData("ET POLICY Observed DNS Query to .onion proxy Domain", "A Network Trojan was detected")]
+    [InlineData("GPL INFO outbound something", "Misc activity")]
+    public void An_outbound_info_alert_is_not_c2_and_not_an_attacker(string signature, string category)
+    {
+        var alert = Outbound(0, "198.51.100.120", signature, category);
+
+        Assert.NotEqual(AttackType.CommandAndControl, AttackCatalog.FromIdsAlert(alert));
+        // The address is where the host went, not someone attacking it: no report at all.
+        Assert.Empty(Analyzer().Reports([alert], []));
+        var summary = Queries([alert]).Summary(Now, new Period(T0, Now), 100);
+        Assert.Equal(new LevelCounts(0, 0, 0), summary.ByLevel);
+        Assert.DoesNotContain(summary.TopAttackers, r => r.Explanation!.Any(e => e.Code == "c2"));
+    }
+
+    [Fact]
+    public void An_outbound_info_alert_does_not_raise_an_attacker_that_did_other_things()
+    {
+        var r = Only([Web(0, "198.51.100.121", "/.env", 404, "env-file"),
+            Outbound(1, "198.51.100.121", "ET INFO External IP Lookup Domain (ipify .org) in DNS Lookup", "Misc activity")]);
+
+        Assert.Equal("noise", r.Level);
+        Assert.DoesNotContain(r.Explanation!, e => e.Code == "c2");
+    }
+
+    [Theory]
+    [InlineData("ET MALWARE Cobalt Strike Beacon Observed", "Malware Command and Control Activity Detected")]
+    [InlineData("ET CNC Feodo Tracker Reported CnC Server group 1", "A Network Trojan was detected")]
+    [InlineData("ET TROJAN Possible Mirai Variant", "A Network Trojan was detected")]
+    [InlineData("ThreatFox Botnet C2 traffic (ip:port)", "Malware Command and Control Activity Detected")]
+    [InlineData("ET JA3 Hash - [Abuse.ch] Possible Dridex", "Unknown Traffic")]
+    [InlineData("Custom rule", "Malware Command and Control Activity Detected")]
+    public void An_outbound_malware_alert_is_c2_and_dangerous(string signature, string category)
+    {
+        var alert = Outbound(0, "198.51.100.122", signature, category);
+
+        Assert.Equal(AttackType.CommandAndControl, AttackCatalog.FromIdsAlert(alert));
+        var r = Only([alert]);
+        Assert.Equal("dangerous", r.Level);
+        Assert.Equal("c2", r.Explanation![0].Code);
+    }
+
+    [Theory]
+    [InlineData("/.git/config", 301)]
+    [InlineData("/.env", 302)]
+    [InlineData("/setup.cgi", 301)]
+    [InlineData("/.git/config", 403)]
+    [InlineData("/x?id=1%20union%20select", 405)]
+    public void A_redirect_or_a_refusal_is_not_a_path_that_exists(string path, int status) =>
+        Assert.Equal("noise", Only([Web(0, "203.0.113.112", path, status, path.Contains("union") ? "sql-injection" : path.Contains(".git") ? "git-repository" : path.Contains(".env") ? "env-file" : "path-traversal")]).Level);
+
+    [Theory]
+    [InlineData(401)]
+    [InlineData(500)]
+    [InlineData(502)]
+    public void Only_401_and_5xx_say_the_path_exists(int status)
+    {
+        var r = Only([Web(0, "203.0.113.113", "/.git/config", status, "git-repository")]);
+
+        Assert.Equal("targeted", r.Level);
+        Assert.Equal(("exploit-path-exists", status), (r.Explanation![0].Code, r.Explanation[0].Status));
+    }
 
     private sealed class FixedGeo(string country) : IGeoLocator
     {

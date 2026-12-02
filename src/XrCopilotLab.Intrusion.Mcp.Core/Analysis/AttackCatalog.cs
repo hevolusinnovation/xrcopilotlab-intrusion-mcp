@@ -84,9 +84,35 @@ public static class AttackCatalog
 
     // Signature families of the ET Open rules (https://rules.emergingthreats.net): the prefix says what the rule is about.
     private static readonly string[] ReputationPrefixes = ["ET DROP", "ET CINS", "ET COMPROMISED", "ET DSHIELD", "ET 3CORESEC", "ET TOR"];
-    private static readonly string[] MalwarePrefixes = ["ET MALWARE", "ET TROJAN", "ET CNC", "ET C2", "ET COINMINER", "ET MOBILE_MALWARE"];
+    private static readonly string[] MalwarePrefixes = ["ET MALWARE", "ET TROJAN", "ET CNC", "ET C2", "ET COINMINER", "ET MOBILE_MALWARE", "THREATFOX"];
+    // Rules that describe traffic, not an infection: an IP lookup, curl to an address, a cheap TLD. Outbound, they are the
+    // host's (or the VPN users') own browsing: never a controller, whatever their category says.
+    private static readonly string[] InfoPrefixes = ["ET INFO", "ET HUNTING", "ET POLICY", "GPL INFO", "ET USER_AGENTS", "ET DNS"];
     private static readonly string[] IndustrialWords = ["MODBUS", "DNP3", "ENIP", "ETHERNET/IP", "CIP ", "S7", "IEC 104", "IEC-104", "BACNET", "SCADA", "ICS "];
     private static readonly string[] IndustrialProtocols = ["modbus", "dnp3", "enip", "cip", "s7comm", "iec104", "bacnet"];
+
+    /// <summary>
+    /// A Suricata alert on a connection the host opened that is not a controller (<see cref="AttackType.CommandAndControl"/>):
+    /// an IP lookup, a policy or hunting rule on the host's or the VPN users' own traffic. Its address is where they went,
+    /// not someone attacking: it is counted, never an attacker's row.
+    /// </summary>
+    public static bool IsOwnOutboundTraffic(LogEvent e) =>
+        e.Kind == LogEventKind.IdsAlert && e.Outbound && FromIdsAlert(e) != AttackType.CommandAndControl;
+
+    /// <summary>
+    /// Whether a CrowdSec scenario says an address really worked on this server (brute force, an exploit, a backdoor
+    /// attempt) rather than looked around (probing, crawling, sensitive files, a bad user agent, an open proxy, a port
+    /// scan). CrowdSec alerts and bans on its own say nothing more than the requests behind them: only the first kind
+    /// makes an address targeted. Probes for SQLi/XSS/traversal are scans: they matter only when answered (2xx).
+    /// </summary>
+    public static bool CrowdsecPromotes(string? scenario)
+    {
+        var s = (scenario ?? "").ToLowerInvariant();
+        string[] scans = ["probing", "crawl", "sensitive-files", "open-proxy", "bad-user-agent", "scan", "admin-interface"];
+        if (scans.Any(x => s.Contains(x, StringComparison.Ordinal))) return false;
+        if (s.Contains("backdoor", StringComparison.Ordinal)) return true;
+        return FromScenario(s) is AttackType.SshBruteForce or AttackType.WebLoginBruteForce or AttackType.MailLoginBruteForce or AttackType.WebExploitAttempt;
+    }
 
     /// <summary>
     /// The attack type of a Suricata alert, from its signature (ET Open naming), its category and its direction. A
@@ -100,8 +126,8 @@ public static class AttackCatalog
         var protocol = (alert.Protocol ?? "").ToLowerInvariant();
         bool Starts(string[] prefixes) => prefixes.Any(p => signature.StartsWith(p, StringComparison.Ordinal));
 
-        if (alert.Outbound && (Starts(MalwarePrefixes) || category.Contains("trojan", StringComparison.Ordinal)
-                || category.Contains("command and control", StringComparison.Ordinal) || category.Contains("malware", StringComparison.Ordinal)))
+        if (alert.Outbound && !Starts(InfoPrefixes) && (Starts(MalwarePrefixes) || signature.Contains("ABUSE.CH", StringComparison.Ordinal)
+                || category.Contains("trojan", StringComparison.Ordinal) || category.Contains("command and control", StringComparison.Ordinal)))
             return AttackType.CommandAndControl;
         if (Starts(ReputationPrefixes)) return AttackType.KnownMaliciousSource;
         if (IndustrialProtocols.Contains(protocol) || IndustrialWords.Any(w => signature.Contains(w, StringComparison.Ordinal)))

@@ -101,7 +101,10 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo, Trus
         // A host alert not tied to any address is the host's: it is in HostAlerts, not in an attacker's row. An egress
         // block carries the address of our own device, never an attacker's: it is not a row either. A trusted source is
         // the administrators (AdminActivity), and an alert of the toolkit's own install is maintenance: neither is a row.
-        foreach (var byIp in period.Where(e => e.HasAddress && e.Kind != LogEventKind.EgressBlock && !e.Maintenance && !IsTrusted(e.SourceIp))
+        // An outbound IDS alert that is not a controller (an IP lookup, a policy rule) is the host's own traffic: the
+        // address is a destination, not an attacker.
+        foreach (var byIp in period.Where(e => e.HasAddress && e.Kind != LogEventKind.EgressBlock && !e.Maintenance && !IsTrusted(e.SourceIp)
+                         && !AttackCatalog.IsOwnOutboundTraffic(e))
                      .GroupBy(e => e.SourceIp))
         {
             var ip = byIp.Key;

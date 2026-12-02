@@ -441,7 +441,7 @@ const UI = {
     // frase si fa qui, così cambia con la lingua. Percorsi e account sono testo dell'attaccante, già passati da esc().
     lvl_dangerous: "pericoloso", lvl_targeted: "mirato", lvl_noise: "rumore",
     lvlHint_dangerous: "Qualcosa è passato: un attacco con risposta 2xx, un accesso sospetto, attività dentro il server, il server che lo chiama.",
-    lvlHint_targeted: "Ha provato davvero qualcosa su questo server: forza bruta oltre la soglia, exploit verso pagine che esistono, ore di richieste, lista nera, ban.",
+    lvlHint_targeted: "Ha provato davvero qualcosa su questo server: forza bruta oltre la soglia, exploit verso pagine che esistono, ore di richieste, un ban di fail2ban o di CrowdSec per forza bruta o exploit.",
     lvlHint_noise: "Scansioni automatiche respinte o senza esito: porte chiuse, pagine che non esistono, pochi tentativi. Nessun accesso.",
     chipAll: "tutti", chipShown: (n, m) => `${n}, mostrati ${m}`, thLevel: "Livello", thWhy: "Cosa è successo",
     showNoise: (n) => `mostra il rumore (${n})`,
@@ -544,7 +544,7 @@ const UI = {
     down: (e) => "the server does not answer (" + e + ")",
     lvl_dangerous: "dangerous", lvl_targeted: "targeted", lvl_noise: "noise",
     lvlHint_dangerous: "Something got through: an attack answered 2xx, a suspicious login, activity inside the host, the host calling it.",
-    lvlHint_targeted: "It really worked on this host: brute force over the threshold, exploits against pages that exist, hours of requests, a blacklist, a ban.",
+    lvlHint_targeted: "It really worked on this host: brute force over the threshold, exploits against pages that exist, hours of requests, a fail2ban ban or a CrowdSec one for brute force or an exploit.",
     lvlHint_noise: "Automatic scans refused or with no result: closed ports, pages that do not exist, a few tries. No access.",
     chipAll: "all", chipShown: (n, m) => `${n}, showing ${m}`, thLevel: "Level", thWhy: "What happened",
     showNoise: (n) => `show noise (${n})`,
