@@ -13,6 +13,8 @@
 #                          is public. Given: the ones in use, applied at every start. No password: generated at the
 #                          first start and printed once in docker logs
 #   DASHBOARD_ALLOW, DASHBOARD_PORT   who may open the page, and its port (see dashboard.sh)
+#   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, ALERTS_LANGUAGE, ALERTS_PAGE_URL   the alerts on the phone (install.sh writes
+#                          them to alerts.env: see xrc-alerts from-env)
 #   VPN_ENDPOINT, VPN_SUBNET, VPN_SUBNET6, VPN_PORT, VPN_LAN, VPN_DNS   the VPN's settings (see guardians.sh)
 #   /var/log/host          the host's /var/log, read-only (compose.yml): the toolkit and fail2ban read the host's SSH and
 #                          firewall logs there, since the host's sshd and firewall are not the container's

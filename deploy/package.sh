@@ -15,7 +15,7 @@ DIST="${OUT}/${NAME}"
 rm -rf "$DIST" && mkdir -p "$DIST"
 dotnet publish "$HERE/src/XrCopilotLab.Intrusion.Mcp.Server/XrCopilotLab.Intrusion.Mcp.Server.csproj" \
   -c Release -r "$RID" --self-contained true -p:PublishSingleFile=true -p:DebugType=none -p:Version="$VERSION" -o "$DIST/bin"
-cp "$HERE/deploy/linux/xrcopilotlab-intrusion-mcp.service" "$HERE/deploy/linux/install.sh" "$HERE/deploy/linux/guardians.sh" "$HERE/deploy/linux/dashboard.sh" "$HERE/deploy/linux/xrc-vpn" "$HERE/deploy/linux/xrc-audit" "$HERE/deploy/linux/xrc-remediate" "$HERE/deploy/linux/xrc-egress" "$HERE/deploy/linux/xrc-crowdsec" "$HERE/deploy/linux/xrc-alerts" "$HERE/deploy/linux/appsettings.Production.json" "$DIST/"
+cp "$HERE/deploy/linux/xrcopilotlab-intrusion-mcp.service" "$HERE/deploy/linux/install.sh" "$HERE/deploy/linux/guardians.sh" "$HERE/deploy/linux/dashboard.sh" "$HERE/deploy/linux/xrc-vpn" "$HERE/deploy/linux/xrc-audit" "$HERE/deploy/linux/xrc-remediate" "$HERE/deploy/linux/xrc-egress" "$HERE/deploy/linux/xrc-crowdsec" "$HERE/deploy/linux/xrc-alerts" "$HERE/deploy/linux/install.env.example" "$HERE/deploy/linux/appsettings.Production.json" "$DIST/"
 chmod +x "$DIST/install.sh" "$DIST/xrc-vpn" "$DIST/xrc-audit" "$DIST/xrc-remediate" "$DIST/xrc-egress" "$DIST/xrc-crowdsec" "$DIST/xrc-alerts"
 printf '%s\n' "$VERSION" > "$DIST/VERSION"
 printf '%s\n' "$RID" > "$DIST/RID"

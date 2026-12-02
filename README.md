@@ -286,6 +286,9 @@ scp xrcopilotlab-intrusion-mcp-*-linux-x64.tar.gz SHA256SUMS admin@<server>:/tmp
 cd /tmp && sha256sum -c SHA256SUMS --ignore-missing
 tar -xzf xrcopilotlab-intrusion-mcp-*-linux-x64.tar.gz && cd xrcopilotlab-intrusion-mcp-*-linux-x64
 sudo ./install.sh --with fail2ban,crowdsec,falco,modsecurity
+#    or with every setting in a file of your own (keys, trusted sources, the Telegram bot): see install.env.example
+#    sudo install -m 600 install.env.example /root/xrc.env && sudo nano /root/xrc.env
+#    sudo ./install.sh --env-file /root/xrc.env --with fail2ban,crowdsec,falco,modsecurity
 
 # 3. check it answers
 curl -s http://127.0.0.1:8470/healthz
@@ -1426,6 +1429,23 @@ sudo xrc-alerts status          # on or off, chat and language (never the token)
 sudo xrc-alerts off             # no more alerts
 ```
 
+**Or as configuration, in a `.env` file** (the same file for every reinstall, and for Docker and the lab): the bot's
+token and the chat go together, so the first time let `sudo xrc-alerts telegram` find the chat and read it with
+`sudo xrc-alerts status`; then:
+
+```bash
+# /root/xrc.env (chmod 600): read by  sudo ./install.sh --env-file /root/xrc.env
+TELEGRAM_BOT_TOKEN=123456789:AA…          # from @BotFather; none = alerts off
+TELEGRAM_CHAT_ID=987654321                # a number (-100… for a group)
+ALERTS_LANGUAGE=it                        # or en
+ALERTS_PAGE_URL=https://monitor.example.com:8471/
+```
+
+`install.sh` checks them **before changing anything** (a wrong token or chat stops it, nothing written), then writes
+them to `alerts.env` with `xrc-alerts from-env`; the token is never printed and never reaches the other programs the
+installer runs. In Docker the same four variables go in `deploy/docker/server.env` (applied at every start), in the lab
+in `lab/.env` (`make lab-up`).
+
 The token stays in `/etc/xrcopilotlab-intrusion-mcp/alerts.env` (root and the service only); the service reaches
 `https://api.telegram.org` only, and never writes the token in its log. A Telegram outage is logged once and the
 message is tried again at the next minute; the service carries on.
@@ -1837,8 +1857,8 @@ records the key's id as its source (`mcp:propose`, `api:propose`).
 | `Remediation:DecisionsPath` | `/var/lib/xrcopilotlab-remediation/decisions.json` | The executor's decisions and outcomes. Read only by the web service: only the root executor writes it |
 | `Remediation:ExecutorPath` | `/usr/local/sbin/xrc-remediate` | Its presence is what `executorInstalled` reports |
 | `Remediation:MaxItems` | 500 | How many proposals are kept; past it the oldest go first |
-| `Alerts:Telegram:BotToken` | — | The Telegram bot's token (**secret**: never logged, never on a command line). Written by `sudo xrc-alerts telegram` in `/etc/xrcopilotlab-intrusion-mcp/alerts.env` (0640, root and the service). Without it, or without the chat, no alert is sent |
-| `Alerts:Telegram:ChatId` | — | The chat the alerts go to: found by `xrc-alerts telegram` from the message you send the bot (`getUpdates`), after you confirm the name |
+| `Alerts:Telegram:BotToken` | — | The Telegram bot's token (**secret**: never logged, never on a command line). Written by `sudo xrc-alerts telegram`, or by `install.sh` from `TELEGRAM_BOT_TOKEN` (environment, `--env-file`, Docker's `server.env`, the lab's `.env`), in `/etc/xrcopilotlab-intrusion-mcp/alerts.env` (0640, root and the service). Without it, or without the chat, no alert is sent |
+| `Alerts:Telegram:ChatId` | — | The chat the alerts go to: found by `xrc-alerts telegram` from the message you send the bot (`getUpdates`), after you confirm the name; or `TELEGRAM_CHAT_ID` at install |
 | `Alerts:Language` | `it` | `it` or `en` (`xrc-alerts language en`) |
 | `Alerts:IntervalSeconds` | 60 | How often the last 24 hours are read again (at least 15) |
 | `Alerts:MaxPerHour` | 10 | The most messages in an hour; past it, one "… and N more" at the next free slot |
@@ -1968,6 +1988,7 @@ committed (it holds the keys). Change it, then `make lab-restart`.
 | `DASHBOARD_PASSWORD` | `a1b2c3…` (made by `make up`) | Its **password**. `make up` prints it with the user; `lab-01` keeps only its hash | To choose your own |
 | `PUBLIC_DOMAIN` | `intrusion-lab.example.com` | The lab's own **internet name**, when the lab runs on a server with a domain. Set: no Dev Tunnel; the lab's API and page are published on that name through *your* reverse proxy (see [The lab on a domain](#the-lab-on-a-domain-stable-address)). Empty (the default): the page offers a Microsoft Dev Tunnel, a temporary test address | Only when DNS, TLS proxy and firewall are already in place |
 | `PUBLIC_PAGE_PORT` | `8443` | With `PUBLIC_DOMAIN`: the public port of the monitoring page (`https://<domain>:8443/`) | If 8443 is taken on your proxy |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `ALERTS_LANGUAGE`, `ALERTS_PAGE_URL` | empty | `lab-01`'s [alerts on the phone](#6-alerts-on-the-phone-telegram-optional): a bot of your own and your chat (together). Empty: no alerts | To see the alerts of a lab attack on your phone |
 | `MSF_RPC_PASSWORD` | `labmsf` (default, not in the file) | The password between the attack console and the Metasploit container. Both are on the lab's internal networks only | Optional; add it to `lab/.env` if you want another one |
 
 The lab's containers also get fixed settings from `lab/docker-compose.yml` (nothing to change): the attacker's
@@ -1994,6 +2015,8 @@ Read by [`deploy/docker/compose.yml`](deploy/docker/compose.yml); copy it from
 | `VPN_LAN` | `none` | The networks the VPN opens; `none` on a VPS with no network behind it (a central server) | See [The VPN](#the-vpn-step-by-step-the-customers-administrator) |
 | `VPN_PORT`, `VPN_SUBNET`, `VPN_SUBNET6`, `VPN_DNS` | `51820` | The VPN's other settings, as for `install.sh` | Rarely |
 | `SURICATA_INTERFACE` | `eth0` | Where Suricata listens, if not the interface with the default route | Hosts with several interfaces |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | `123456789:AA…`, `987654321` | The [alerts on the phone](#6-alerts-on-the-phone-telegram-optional): the bot's token (**secret**) and the chat, together; `TELEGRAM_BOT_TOKEN=none` switches them off. Written to `alerts.env` in the volume `etc` at every start | To get the alerts |
+| `ALERTS_LANGUAGE`, `ALERTS_PAGE_URL` | `en`, `https://…:8471/` | The messages' language (`it` default) and the page's link in each message (`none` removes it) | Optional |
 
 ### `install.sh`: options and variables on a customer's server
 
@@ -2002,13 +2025,14 @@ Options, after `sudo ./install.sh`:
 | Option | What it does |
 |---|---|
 | *(none)* | Installs or updates the toolkit and the monitoring page; asks for the key the first time |
-| `--with a,b,c` | Also installs and configures these guardians: `fail2ban`, `crowdsec`, `suricata`, `falco`, `modsecurity`, `wireguard`, `audit`, `remediation`. All in detection mode; UFW is never switched on; `remediation` changes nothing until a person approves a fix |
+| `--with a,b,c` | Also installs and configures these guardians: `fail2ban`, `crowdsec`, `suricata`, `falco`, `modsecurity`, `wireguard`, `egressfilter`, `audit`, `remediation`. All in detection mode; UFW is never switched on; `remediation` changes nothing until a person approves a fix |
 | `--new-key` | Replaces the stored key (the old one stops working at once); a propose key stays |
 | `--propose-key` | Stores or replaces a second key with the `propose` role (reads and proposes fixes, never decides them), for [Claude Desktop](#connect-claude-desktop); asked on the terminal or from `INTRUSION_MCP_PROPOSE_KEY` |
+| `--env-file FILE` | Reads the variables below from a file of `KEY=value` lines ([`install.env.example`](deploy/linux/install.env.example), in the package): the way to give keys, passwords and the Telegram token without the command line or the shell's history. The file must be root's only (`chmod 600`, else the install stops), outside the package folder (a new package replaces it). Read as data, never run; only the toolkit's own variables are accepted (another name stops the install, naming the line, never its value). A variable already in the environment wins over the file |
 | `--no-dashboard` | No monitoring page (and no nginx site for it) |
 | `--no-start` | Installs everything but starts nothing: for a disk image prepared in advance (the VPN key is then made at the first start) |
 
-Variables, given before the command (`sudo VAR=value ./install.sh …`). All optional:
+Variables, given before the command (`sudo VAR=value ./install.sh …`) or in the `--env-file`. All optional:
 
 | Variable | Default | What it is |
 |---|---|---|
@@ -2027,6 +2051,10 @@ Variables, given before the command (`sudo VAR=value ./install.sh …`). All opt
 | `VPN_SUBNET6` | made at the first start | The VPN's own IPv6 network (a ULA /64), or `off` |
 | `VPN_LAN` | the default route's networks | The internal networks the VPN opens, IPv4 and IPv6, comma separated; `none` on a central server (a VPS) that only connects the sites |
 | `VPN_DNS` | — | A DNS server for the VPN users (the office's) |
+| `TELEGRAM_BOT_TOKEN` | — | The [alerts](#6-alerts-on-the-phone-telegram-optional)' bot token (**secret**: better in the `--env-file` than on the command line), with `TELEGRAM_CHAT_ID`; `none` switches the alerts off. Checked before anything changes, written to `alerts.env`, kept by later runs that give none |
+| `TELEGRAM_CHAT_ID` | — | The chat the alerts go to (a number; `-100…` for a group). The first time `sudo xrc-alerts telegram` finds it, `xrc-alerts status` shows it |
+| `ALERTS_LANGUAGE` | `it` | `it` or `en` |
+| `ALERTS_PAGE_URL` | — | The monitoring page's link in each message (`https://…`), or `none` |
 
 ### What `install.sh` writes on the server
 
@@ -2052,7 +2080,7 @@ is where.
 | `/etc/systemd/system/xrcopilotlab-remediation-boot.service` | With `--with remediation`: at boot, puts back the lockout fixes a reboot left on trial (`xrc-remediate rollback-overdue`), in the executor's sandbox; it can only put things back | everyone |
 | `/var/lib/xrcopilotlab-intrusion-mcp/proposals.json` | The proposed fixes, written by the toolkit's service (who proposed, what, why). **No key** | root and the service |
 | `/var/lib/xrcopilotlab-remediation/` | With `--with remediation`: `decisions.json` (every decision and outcome: who, when, what the check said), written only by the executor; `backups/` (the files a fix replaced, to put them back; root only); `lock` | root, group `xrcopilot-intrusion` reads `decisions.json` |
-| `/etc/xrcopilotlab-intrusion-mcp/alerts.env` | Written by `sudo xrc-alerts telegram`: `Alerts__Telegram__BotToken` (**secret**), `Alerts__Telegram__ChatId`, and `Alerts__Language`, `Alerts__PageUrl` when set. Kept by `install.sh` | root and the service (0640) |
+| `/etc/xrcopilotlab-intrusion-mcp/alerts.env` | Written by `sudo xrc-alerts telegram`, or from `TELEGRAM_*` and `ALERTS_*` (environment or `--env-file`): `Alerts__Telegram__BotToken` (**secret**), `Alerts__Telegram__ChatId`, and `Alerts__Language`, `Alerts__PageUrl` when set. Kept by `install.sh` | root and the service (0640) |
 | `/var/lib/xrcopilotlab-intrusion-mcp/alerts-state.json` | What the alerts already said (addresses and when, incidents, the hourly count), so a restart does not repeat it. **No token** | root and the service |
 | `/usr/local/sbin/xrc-alerts` | Always: the command that sets up, tests and switches off the alerts | everyone |
 | `/etc/xrcopilotlab-crowdsec/` | With `--with crowdsec`: `bouncer-mode` (`off` or `on`: written `off` only when missing, `on` only by the approved fix), `community`, and `bouncer-enabled`, the consent the bouncer's unit waits for (written only by `xrc-crowdsec apply` for `on`) | everyone reads, root writes |
@@ -2112,7 +2140,7 @@ Fifteen tools, the same on MCP (`/mcp`) and REST (`/api`), all read-only but `in
 | **UFW** | The firewall: closed ports stay closed. The toolkit reads it, **never** switches it on | the customer | GPL-3 |
 | **CrowdSec** | Recognises attack patterns fail2ban misses (very slow brute force, scans); detection only | `--with crowdsec` | MIT |
 | **CrowdSec firewall bouncer** + **xrc-crowdsec** | Drops the addresses CrowdSec bans for an attack; installed off, switched on only by an approved fix | `--with crowdsec` | MIT; xrc-crowdsec: PolyForm Noncommercial 1.0.0 |
-| **xrc-alerts** | Sets up the Telegram alerts (token asked hidden, chat found by itself), sends a test, switches them off | always | PolyForm Noncommercial 1.0.0 |
+| **xrc-alerts** | Sets up the Telegram alerts (token asked hidden, chat found by itself, or `from-env` with the `.env` settings), sends a test, switches them off | always | PolyForm Noncommercial 1.0.0 |
 | **Suricata** + ET Open rules | Checks all network traffic against known attacks; sees the server calling a malware controller | `--with suricata` | GPL-2; rules: ET Open (free) |
 | **Falco** | Watches what programs do inside the server (eBPF), after a break-in | `--with falco` | Apache-2.0 |
 | **ModSecurity** + **OWASP CRS** | Web firewall inside nginx: reads whole requests, bodies included; detection only | `--with modsecurity` | Apache-2.0 |

@@ -48,6 +48,11 @@ services:
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?set DASHBOARD_PASSWORD in lab/.env (make lab-up adds it)}
       # Set: the package says https://<domain> is XRCopilotLab's address (Connection:PublicUrl).
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-}
+      # Alerts on the phone (Telegram), from lab/.env: empty = off.
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      ALERTS_LANGUAGE: ${ALERTS_LANGUAGE:-}
+      ALERTS_PAGE_URL: ${ALERTS_PAGE_URL:-}
       # The VPN's public address in the lab (the attacker's "internet" side).
       VPN_ENDPOINT: 203.0.113.250
     networks:
