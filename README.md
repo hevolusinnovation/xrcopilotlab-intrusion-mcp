@@ -1975,7 +1975,7 @@ records the key's id as its source (`mcp:propose`, `api:propose`).
 | `Logs:TimeZone` | system zone | IANA id; fail2ban writes local time |
 | `Logs:MaxDays` | 30 | how far back to read |
 | `Geo:DbIpCityLiteCsv` | — | DB-IP "IP to City Lite" CSV (`.csv` or `.csv.gz`); without it, no geolocation in the `logs` mode |
-| `Geo:DbIpAsnLiteCsv` | — | DB-IP "IP to ASN Lite" CSV: the network's owner, its kind and block; without it, actors group by /24 |
+| `Geo:DbIpAsnLiteCsv` | `dbip-asn-lite.csv.gz` next to the city file, if there | DB-IP "IP to ASN Lite" CSV: the network's owner, its kind and block; without it, actors group by /24. Not set (an upgraded host keeps its old settings file): the file `xrc-geo update` puts next to the city file is used |
 | `Investigation:Rdap` / `ReverseDns` | true / true | the registry (RDAP, `Investigation:RdapUrl`, default rdap.org) and the PTR lookup of an investigated address (`INVESTIGATION_RDAP`, `INVESTIGATION_REVERSE_DNS`) |
 | `Investigation:CrowdsecCtiKey` / `AbuseIpDbKey` / `GreyNoiseKey` | — | the reputation services, off without a key (`INVESTIGATION_*_KEY` at install, in site.env) |
 | `Investigation:TimeoutSeconds` / `CacheHours` | 6 / 12 | per outside call; how long an answer is reused |

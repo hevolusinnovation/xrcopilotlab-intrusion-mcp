@@ -89,6 +89,36 @@ public class InvestigationTests
         Assert.NotNull(l.NetworkKind);
     }
 
+    [Fact]
+    public void Without_a_configured_path_the_asn_file_next_to_the_city_file_is_used()
+    {
+        // An upgrade keeps the customer's appsettings.Production.json, written before Geo:DbIpAsnLiteCsv existed.
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var city = Path.Combine(dir.FullName, "dbip-city-lite.csv.gz");
+            var options = new XrCopilotLab.Intrusion.Mcp.Server.Sources.GeoOptions { DbIpCityLiteCsv = city };
+            Assert.Null(XrCopilotLab.Intrusion.Mcp.Server.Sources.GeoDatabaseLoader.AsnPath(options));   // not downloaded yet
+
+            var asn = Path.Combine(dir.FullName, "dbip-asn-lite.csv.gz");
+            File.WriteAllText(asn, "");
+            Assert.Equal(asn, XrCopilotLab.Intrusion.Mcp.Server.Sources.GeoDatabaseLoader.AsnPath(options));
+
+            options.DbIpAsnLiteCsv = "/elsewhere/asn.csv";   // a configured path wins
+            Assert.Equal("/elsewhere/asn.csv", XrCopilotLab.Intrusion.Mcp.Server.Sources.GeoDatabaseLoader.AsnPath(options));
+            Assert.Null(XrCopilotLab.Intrusion.Mcp.Server.Sources.GeoDatabaseLoader.AsnPath(new()));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void Install_waits_for_a_slow_start_with_the_databases()
+    {
+        var script = File.ReadAllText(Repo("deploy/linux/install.sh"));
+        Assert.Contains("for i in $(seq 1 180); do", script);
+        Assert.Contains("waiting up to 3 minutes", script);
+    }
+
     // ---- Phase 2: actors ----------------------------------------------------------------------------------------
 
     private static GeoLocation Owned(int asn, string org, string kind, string net) =>

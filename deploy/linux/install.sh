@@ -355,8 +355,11 @@ if [[ $START -eq 1 ]]; then
   # The address the service listens on, from the settings in use (a customer may have changed it).
   URL="$(grep -o '"Urls": *"[^"]*"' "$APP_DIR/appsettings.Production.json" | sed 's/.*"\(http[^"]*\)"$/\1/')"
   URL="${URL:-http://127.0.0.1:8470}"
-  for _ in $(seq 1 30); do
+  # With the geolocation databases (DB-IP City and ASN, millions of ranges) the service needs up to a minute or two on
+  # a small VPS before it answers: wait up to 3 minutes, saying so, rather than call a slow start a failure.
+  for i in $(seq 1 180); do
     if curl -fsS "$URL/healthz" >/dev/null 2>&1; then break; fi
+    [[ $i -eq 10 ]] && echo "the service is starting (loading the geolocation databases): waiting up to 3 minutes…"
     sleep 1
   done
   curl -fsS "$URL/healthz" && echo || { echo "the service does not answer: journalctl -u $SERVICE -n 50" >&2; exit 1; }
