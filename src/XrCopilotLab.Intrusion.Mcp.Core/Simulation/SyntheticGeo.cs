@@ -92,9 +92,13 @@ public sealed class SyntheticGeo : IGeoLocator
             (198, 51, 100) => Hosting[last * 3 % Hosting.Length],
             _ => null,
         };
-        return place is null
-            ? GeoLocation.Of(GeoLocation.Documentation)
-            : new GeoLocation(GeoLocation.Public, place.Code, place.Country, place.City, place.Lat, place.Lon, place.Network);
+        if (place is null) return GeoLocation.Of(GeoLocation.Documentation);
+        // "AS64500 Example Cloud": the documentation AS number (RFC 5398) and an invented owner; the block is the /24.
+        var space = place.Network.IndexOf(' ');
+        var asn = int.Parse(place.Network[2..space], System.Globalization.CultureInfo.InvariantCulture);
+        var owner = place.Network[(space + 1)..];
+        return new GeoLocation(GeoLocation.Public, place.Code, place.Country, place.City, place.Lat, place.Lon,
+            $"{b[0]}.{b[1]}.{b[2]}.0/24", asn, owner, NetworkKinds.Classify(asn, owner));
     }
 
     private sealed record Place(string Code, string Country, string City, double Lat, double Lon, string Network);

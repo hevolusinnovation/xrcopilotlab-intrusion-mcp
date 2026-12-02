@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# xrc-geo: the two local databases of the toolkit, from DB-IP's free "Lite" editions (CC BY 4.0, attribution shown on
+# the page): where an address is (IP to City Lite) and who owns its network (IP to ASN Lite). Local lookups: no
+# attacker's address ever leaves the server to be geolocated. A new edition comes out each month.
+#
+#   xrc-geo update   downloads this month's editions (last month's if this one is not out yet), checks them, puts them
+#                    in /opt/xrcopilotlab-intrusion-mcp/geo/ and restarts the service. The old files stay on failure.
+#   xrc-geo status   which files are there and how old they are
+#
+# Run as root.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+umask 022
+
+if [[ $EUID -ne 0 ]]; then exec sudo -- "$0" "$@"; fi
+
+GEO_DIR=/opt/xrcopilotlab-intrusion-mcp/geo
+BASE=https://download.db-ip.com/free
+SERVICE=xrcopilotlab-intrusion-mcp
+
+die() { echo "xrc-geo: $*" >&2; exit 1; }
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+# One edition: dbip-<kind>-lite-YYYY-MM.csv.gz, this month or the one before. Checked: gzip intact, the first line
+# shaped like the file (two addresses, then the fields), more than 100k rows.
+fetch() {
+  local kind="$1" month url out rows
+  for month in "$(date -u +%Y-%m)" "$(date -u -d "$(date -u +%Y-%m-15) -1 month" +%Y-%m)"; do
+    url="$BASE/dbip-$kind-lite-$month.csv.gz"
+    out="$TMP/dbip-$kind-lite.csv.gz"
+    if curl -fsSL --max-time 300 -o "$out" "$url"; then
+      gzip -t "$out" 2>/dev/null || die "$url: not a valid gzip file"
+      head -c 4096 < <(gzip -dc "$out") | head -n 1 | grep -Eq '^"?[0-9a-fA-F:.]+"?,"?[0-9a-fA-F:.]+"?,' || die "$url: not a DB-IP CSV"
+      rows="$(gzip -dc "$out" | wc -l)"
+      [[ "$rows" -gt 100000 ]] || die "$url: only $rows rows"
+      install -d -m 0755 "$GEO_DIR"
+      install -m 0644 "$out" "$GEO_DIR/dbip-$kind-lite.csv.gz"
+      echo "$kind: $month ($rows rows)"
+      return 0
+    fi
+  done
+  die "dbip-$kind-lite: no edition found at $BASE (this month or the one before)"
+}
+
+case "${1:-}" in
+  update)
+    fetch city
+    fetch asn
+    if systemctl is-active --quiet "$SERVICE" 2>/dev/null; then systemctl restart "$SERVICE" && echo "service restarted"; fi
+    ;;
+  status)
+    for kind in city asn; do
+      f="$GEO_DIR/dbip-$kind-lite.csv.gz"
+      if [[ -f "$f" ]]; then echo "$kind: $f ($(date -u -r "$f" +%Y-%m-%d))"; else echo "$kind: missing ($f)"; fi
+    done
+    ;;
+  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

@@ -16,6 +16,7 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
     public const int MaxTimeline = 200;
     public const int MaxMapPoints = 150;
     public const int MaxSummaryHostAlerts = 20;
+    public const int MaxSummaryActors = 20;
 
     private readonly TrustedNetworks _trusted = trusted ?? TrustedNetworks.None;
     private readonly IToolkitRecords _records = records ?? NoToolkitRecords.Instance;
@@ -24,6 +25,9 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
     public string Host => source.Hostname;
 
     public bool Simulated => source.Simulated;
+
+    /// <summary>Where an address is and whose network it is in.</summary>
+    public GeoLocation Locate(string ip) => geo.Locate(ip);
 
     /// <summary>
     /// The period of a call. <paramref name="slotMinutes"/> wins: the last complete slot aligned to the clock (with 30, at
@@ -193,7 +197,29 @@ public sealed class IntrusionQueries(ILogSource source, IGeoLocator geo, Intrusi
                 .Select(ThreatAnalyzer.ToHostAlert).ToList(),
             geo.Attribution, _analyzer.AdminActivity(inPeriod),
             CountLevels(reports),
-            new NoiseSummary(noise.Count, noise.Sum(r => r.FirewallBlocks), noise.Sum(r => r.Attempts), 0));
+            new NoiseSummary(noise.Count, noise.Sum(r => r.FirewallBlocks), noise.Sum(r => r.Attempts), 0),
+            ActorGrouper.Group(reports.Where(r => ThreatLevels.Of(r.Level) >= minLevel), MaxSummaryActors),
+            inPeriod.Count > 0 ? inPeriod.Min(e => e.Time) : null);
+    }
+
+    /// <summary>The actors of the period (<see cref="ActorGrouper"/>) at <paramref name="minLevel"/> or above.</summary>
+    public ActorsResult Actors(DateTimeOffset now, Period period, int top, ThreatLevel minLevel = ThreatLevel.Noise)
+    {
+        var all = ActorGrouper.Group(Reports(now, period), ActorGrouper.MaxActors);
+        var shown = all.Where(a => ThreatLevels.Of(a.Level) >= minLevel).ToList();
+        return new ActorsResult(source.Hostname, source.Simulated, period, shown.Count, shown.Take(Math.Clamp(top, 1, ActorGrouper.MaxActors)).ToList(), geo.Attribution);
+    }
+
+    /// <summary>The actor an address belongs to in the period, with its other addresses, or null.</summary>
+    public Actor? ActorOf(DateTimeOffset now, Period period, string ip)
+    {
+        var reports = Reports(now, period);
+        var own = reports.FirstOrDefault(r => r.Ip == ip);
+        if (own is null) return null;
+        var key = ActorGrouper.Key(own);
+        return ActorGrouper.Group(reports.Where(r => ActorGrouper.Key(r) == key), 1).FirstOrDefault()
+            // An address alone and of noise is no actor for the list, but it is its own when asked about.
+            ?? ActorGrouper.Group([own with { Level = ThreatLevels.Targeted }], 1).Select(a => a with { Level = own.Level }).FirstOrDefault();
     }
 
     /// <summary>The latest sites and addresses blocked (or, in observe mode, seen) on their way out, newest first.</summary>

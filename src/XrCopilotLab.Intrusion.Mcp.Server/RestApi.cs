@@ -6,6 +6,7 @@ using XrCopilotLab.Intrusion.Mcp.Server.Advice;
 using XrCopilotLab.Intrusion.Mcp.Core.Fixes;
 using XrCopilotLab.Intrusion.Mcp.Server.Authentication;
 using XrCopilotLab.Intrusion.Mcp.Server.Fixes;
+using XrCopilotLab.Intrusion.Mcp.Server.Investigation;
 using XrCopilotLab.Intrusion.Mcp.Server.Sources;
 
 namespace XrCopilotLab.Intrusion.Mcp.Server;
@@ -44,6 +45,24 @@ public static class RestApi
         api.MapGet("/ips/{ip}", (HttpContext http, QueryScope scope, TimeProvider clock, string ip, string? host, int? hours, DateTimeOffset? since,
                 DateTimeOffset? until, CancellationToken ct) =>
             Answer(http, scope, clock, host, ct, (q, now) => q.IpDetail(now, q.Resolve(now, hours, since, until), ip.Trim())));
+
+        // The dossier of one address (behind the page's password, like every /api/ip route): the logs, its actor, the registry,
+        // the reputation services that are configured, a verdict, the next steps, an abuse report draft and the evidence.
+        api.MapGet("/ips/{ip}/investigation", async (HttpContext http, QueryScope scope, TimeProvider clock, InvestigationService investigations,
+                string ip, string? host, int? hours, DateTimeOffset? since, DateTimeOffset? until, bool? outside, CancellationToken ct) =>
+        {
+            if (!System.Net.IPAddress.TryParse(ip.Trim(), out _)) return Results.BadRequest(new { error = $"'{ip}' is not an IPv4 or IPv6 address" });
+            var now = clock.GetUtcNow();
+            var queries = await scope.OpenAsync(http.User, Blank(host), now, ct);
+            if (queries is null) return Results.NotFound(new { error = $"host '{host}' is not one of this key's hosts", hosts = scope.HostNames(http.User) });
+            return Results.Ok(await investigations.InvestigateAsync(queries, now, queries.Resolve(now, hours ?? 168, since, until), ip.Trim(), outside ?? true, ct));
+        });
+
+        // The addresses grouped by who is behind them (network owner, shared traits), worst first.
+        api.MapGet("/actors", (HttpContext http, QueryScope scope, TimeProvider clock, string? host, int? hours, DateTimeOffset? since,
+                DateTimeOffset? until, int? top, string? minLevel, CancellationToken ct) =>
+            MinLevel(minLevel) is not { } level ? Task.FromResult(BadLevel(minLevel)) :
+            Answer(http, scope, clock, host, ct, (q, now) => q.Actors(now, q.Resolve(now, hours, since, until), top ?? 20, level)));
 
         api.MapGet("/suspicious-logins", (HttpContext http, QueryScope scope, TimeProvider clock, string? host, int? hours, DateTimeOffset? since,
                 DateTimeOffset? until, int? slotMinutes, CancellationToken ct) =>

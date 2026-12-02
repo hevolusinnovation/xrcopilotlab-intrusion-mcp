@@ -54,6 +54,7 @@ flowchart LR
 - [How it works (architecture)](#how-it-works-architecture)
 - [Protecting the AI agent: prompt injection through the logs](#protecting-the-ai-agent-prompt-injection-through-the-logs)
   and [guarding the customer's own AI](#guarding-the-customers-own-ai)
+- [Who is behind an attack: investigating an address](#who-is-behind-an-attack-investigating-an-address)
 - [Fixes: propose over MCP, decide over SSH](#fixes-propose-over-mcp-decide-over-ssh) and
   [connect Claude Desktop](#connect-claude-desktop)
 - [What it reads: the security packages](#what-it-reads-the-security-packages)
@@ -344,7 +345,9 @@ flowchart TB
       U[Attacker's text<br/>cleaned, checked for<br/>prompt injection]
       L[Linker<br/>Falco alert → the SSH session<br/>or web exploit it came from]
       AN[Analyzer<br/>attack type · severity · level · campaigns]
-      GEO[Geolocation<br/>DB-IP Lite, offline]
+      GEO[Geolocation and network owner<br/>DB-IP City + ASN Lite, offline<br/>cloud · hosting · research · isp]
+      ACT[Actors<br/>addresses grouped by owner<br/>and shared traits]
+      INV[Investigation of one address<br/>registry RDAP · reverse DNS · reputation opt-in<br/>verdict · steps · abuse draft · evidence SHA-256]
       PST[Posture checks<br/>configuration, host audit and hardening<br/>vs. attacks: what to fix]
       ADV[Advice inbox<br/>approved in the SOC, shown never applied<br/>checked against the host: still open or fixed]
       FIX[Proposed fixes<br/>stored and shown, never applied here<br/>status from the executor's decisions]
@@ -563,6 +566,66 @@ Ollama: `OLLAMA_HOST=127.0.0.1`) or to put it behind the VPN, and the command wh
 findings: `ai-probes` (Low: someone looked for AI services) and `ai-prompt-injection` (Medium: someone wrote
 instructions for an AI; never let a chatbot or an agent that reads what visitors send start an action without a
 person's approval).
+
+---
+
+## Who is behind an attack: investigating an address
+
+The map shows **where** an address is; an investigation says **who is behind it**, as far as public sources go, and
+**what to do**. The honest answer is almost never a person: attacks come from servers rented by the hour on a cloud,
+from hosting providers (some tolerate abuse), from infected home devices, or from research scanners that measure the
+whole internet. The coordinates are those of the network (often the datacenter), never of the person. Only the
+network's owner knows its customer, and only an authority can ask it who it was: the toolkit prepares the file for
+both.
+
+**1. The network's owner, offline.** Next to the city, DB-IP's *IP to ASN Lite* (same licence, `sudo xrc-geo update`
+downloads both files) gives every address its AS number, the organisation and the block of its range that holds it
+(`location.asn`, `asOrganization`, `network`), and a kind: `cloud` (Google, Amazon, Microsoft, OVH, Hetzner...),
+`hosting` (rented servers), `research` (Censys, research networks), `isp` (access providers, companies). The page
+shows it under the city.
+
+**2. Actors.** The addresses of a period are grouped by owner (or by /24 without the owner file), with what they did
+alike: the same paths probed, the same accounts tried, the same ports, the same CrowdSec scenarios, and `sameTool` when
+several ran the same scanning kit. Two Google Cloud addresses in Tokyo looking for the same 200 `.env` files are one
+actor, not two attackers. `intrusion_actors`, `/api/actors`, `actors` in the summary, the page's «attori» view.
+
+**3. Reputation, only if the customer wants it.** CrowdSec CTI, AbuseIPDB and GreyNoise each take a free key in the
+`.env` (`INVESTIGATION_CROWDSEC_CTI_KEY`, `INVESTIGATION_ABUSEIPDB_KEY`, `INVESTIGATION_GREYNOISE_KEY`). Each service
+receives the address being investigated, only when someone asks for that address, never the background noise in bulk.
+A benign GreyNoise classification turns the verdict into *research scanner*.
+
+**4. The dossier** (`intrusion_investigate`, `GET /api/ips/{ip}/investigation`, the page: click a row). Who (owner,
+kind, reverse DNS, the internet registry through RDAP: network, registrant, **abuse e-mail**), where, with whom (its
+actor), what it did here, what others know, a **verdict** (`research-scanner`, `cloud-customer`, `hosting-customer`,
+`isp-subscriber`, `unknown-owner`) and the **steps**:
+
+| Step | When |
+|---|---|
+| `nothing` | noise or a research scanner: refused like thousands of others |
+| `report-abuse` | targeted or dangerous, and the registry has an abuse address: a draft in English is ready (fill in the server's public address and your name, send it yourself) |
+| `block-address` | targeted or dangerous: a week, a day for an access provider's line (the address changes), never the whole network of a big cloud |
+| `block-network` | a hosting network that came back with several addresses (or is listed as malicious): its block, a week |
+| `keep-evidence` | the extract of the events, normalised, oldest first, with its SHA-256; the original logs stay the evidence |
+| `file-complaint` | something got through (dangerous): Polizia Postale, and under NIS2 the early warning to CSIRT Italia within 24 hours |
+
+Only passive public sources: the address is **never scanned or contacted** (no hack-back, which would be a crime of
+its own). Outside the logs, the investigation asks RDAP (`INVESTIGATION_RDAP=off` to stop) and the reverse DNS
+(`INVESTIGATION_REVERSE_DNS=off`); the answers are cached 12 hours. On the lab's documentation addresses nothing goes
+out: an invented registry (`abuse@example.net`) shows the whole dossier.
+
+**5. Blocking, decided by a person.** The block steps give a command; nothing runs it but a person over SSH:
+
+```bash
+sudo xrc-crowdsec block 203.0.113.0/24 --hours 168 --reason "xrcopilotlab AS64500 WebVulnerabilityScan"
+sudo xrc-crowdsec blocks            # what was blocked by hand, still running, and the history
+sudo xrc-crowdsec unblock 203.0.113.0/24
+```
+
+The target is checked by the toolkit's binary against the same entries as CrowdSec's whitelist (the trusted sources,
+the VPN and the networks behind its routers, the addresses its peers connect from, loopback): a network that holds any
+of them is refused, and so is anything wider than /16 (IPv6 /32) or a private address. The ban is a CrowdSec decision
+that expires by itself (1-720 hours) and is enforced by the firewall only while CrowdSec's bouncer is on
+(`crowdsec-enable-bouncer`).
 
 ---
 
@@ -1690,6 +1753,8 @@ The period is the last 24 hours by default (`hours`, max 720), or `since`/`until
 | `intrusion_ip_detail` | Everything one address did: summary, suspicious logins, timeline (up to 200 events), including the Falco alerts of the session it opened. |
 | `intrusion_suspicious_logins` | Successful SSH logins after repeated failures (Critical) or from an unexpected country (High). |
 | `intrusion_summary` | Totals, by attack type, by country, most targeted closed ports, top attackers, distributed campaigns, suspicious logins, map points (lat/lon/severity/level) for a map, the latest Falco alerts on the host, `byLevel` and `noiseSummary`. `minLevel` (default `targeted`) keeps the noise out of the top attackers and the map points so an agent does not spend its context on it; the totals always count everything. |
+| `intrusion_actors` | The attacking addresses grouped by who is behind them: network owner (AS, organisation, kind) or /24, what they did alike (`traits`), `sameTool`, level, attempts. See [investigating an address](#who-is-behind-an-attack-investigating-an-address). |
+| `intrusion_investigate` | The dossier of one address: owner, reverse DNS, registry (RDAP, abuse e-mail), actor, report, reputation (if keys are set), verdict, steps with the commands a person runs, abuse report draft, evidence with SHA-256. Passive only; `outside=false` keeps it to the logs. |
 | `intrusion_host_activity` | What happened **inside** the server (Falco): each alert with its rule, attack type, severity, account, command, file, and the address it was tied to (`ssh-session` or `web-exploit`) or none. Filters: `attackType`, `unlinkedOnly`. |
 | `intrusion_guardians` | The server's protection as configured now: each guardian with its role, status (ok / stopped / log-unreadable / missing), version, mode (detection or blocking); the TCP ports open to the network; sshd's settings; and how XRCopilotLab reaches the server (the customer's domain, or a temporary test tunnel). |
 | `intrusion_vpn` | The customer's VPN, if there is one: up or down, the public address users connect to, the internal network it opens, and each user (a device, or a branch router with its networks), connected now or when last, from which address and city, and whether that country is expected. No key is ever returned. The agent can propose a revocation; the customer does it with `xrc-vpn`. |
@@ -1701,7 +1766,7 @@ The period is the last 24 hours by default (`hours`, max 720), or `since`/`until
 | `intrusion_propose_fix` | **Writes; needs the `propose` role.** Proposes a catalogue action (`kind: action`, `actionId`, `findingId`, `severity`, `reason`) or a free recommendation (`kind: advice`, `title`, `recommendation`, optional `command`). Answers with the id, the status `proposed` and the line to run on the server, `sudo xrc-remediate approve <id>`. Nothing changes on the host. The same action proposed again while still open returns the existing proposal. |
 
 REST, same parameters as query strings: `GET /api/status`, `/api/banned?jail=`, `/api/attempts?hours=&jail=&attackType=&country=&top=&minLevel=`,
-`/api/ips/{ip}?hours=`, `/api/suspicious-logins?hours=`, `/api/summary?hours=&top=&minLevel=`, `/api/host-activity?hours=&attackType=&unlinkedOnly=`,
+`/api/ips/{ip}?hours=`, `/api/ips/{ip}/investigation?hours=&outside=` (default a week), `/api/actors?hours=&top=&minLevel=`, `/api/suspicious-logins?hours=`, `/api/summary?hours=&top=&minLevel=`, `/api/host-activity?hours=&attackType=&unlinkedOnly=`,
 `/api/guardians`, `/api/vpn`, `/api/audit`, `/api/posture?hours=`, `/api/advice?hours=`, `/api/site` (the server's
 name and place on the map, for the page's public tab), `/api/fixes?hours=`,
 `/api/fixes/catalog`, `/api/fixes/{id}`; and `POST /api/fixes` (role `propose`, the same fields as
@@ -1885,6 +1950,10 @@ records the key's id as its source (`mcp:propose`, `api:propose`).
 | `Logs:TimeZone` | system zone | IANA id; fail2ban writes local time |
 | `Logs:MaxDays` | 30 | how far back to read |
 | `Geo:DbIpCityLiteCsv` | — | DB-IP "IP to City Lite" CSV (`.csv` or `.csv.gz`); without it, no geolocation in the `logs` mode |
+| `Geo:DbIpAsnLiteCsv` | — | DB-IP "IP to ASN Lite" CSV: the network's owner, its kind and block; without it, actors group by /24 |
+| `Investigation:Rdap` / `ReverseDns` | true / true | the registry (RDAP, `Investigation:RdapUrl`, default rdap.org) and the PTR lookup of an investigated address (`INVESTIGATION_RDAP`, `INVESTIGATION_REVERSE_DNS`) |
+| `Investigation:CrowdsecCtiKey` / `AbuseIpDbKey` / `GreyNoiseKey` | — | the reputation services, off without a key (`INVESTIGATION_*_KEY` at install, in site.env) |
+| `Investigation:TimeoutSeconds` / `CacheHours` | 6 / 12 | per outside call; how long an answer is reused |
 | `Policy:AllowedCountries` | `["IT"]` | countries a login is expected from |
 | `Policy:FailuresBeforeLogin` | 3 | failures before a login that make it suspicious |
 | `Policy:CampaignMinIps` / `CampaignMaxPerIp` | 8 / 4 | distributed campaign thresholds |
@@ -1895,7 +1964,8 @@ records the key's id as its source (`mcp:propose`, `api:propose`).
 | `Policy:SucceededStatusMax` | 299 | the highest status that means an exploit or a sensitive file got an answer (dangerous); 299 leaves redirects out, for a site that redirects every unknown path (to HTTPS, to a login) |
 
 Geolocation in the `logs` mode uses **DB-IP Lite** (https://db-ip.com/db/lite.php, CC BY 4.0: commercial use allowed,
-attribution returned in every answer). The file is not in the repository: download it on the host. The DB-IP CSV
+attribution returned in every answer). The files are not in the repository: `sudo xrc-geo update` downloads the
+month's *City* and *ASN* editions on the host (run it monthly). The DB-IP CSV
 column order (`ip_start,ip_end,continent,country,stateprov,city,latitude,longitude`) is the one documented by DB-IP
 and has not yet been checked against a downloaded file.
 
@@ -2054,6 +2124,8 @@ Variables, given before the command (`sudo VAR=value ./install.sh …`) or in th
 | `TELEGRAM_BOT_TOKEN` | — | The [alerts](#6-alerts-on-the-phone-telegram-optional)' bot token (**secret**: better in the `--env-file` than on the command line), with `TELEGRAM_CHAT_ID`; `none` switches the alerts off. Checked before anything changes, written to `alerts.env`, kept by later runs that give none |
 | `TELEGRAM_CHAT_ID` | — | The chat the alerts go to (a number; `-100…` for a group). The first time `sudo xrc-alerts telegram` finds it, `xrc-alerts status` shows it |
 | `ALERTS_LANGUAGE` | `it` | `it` or `en` |
+| `INVESTIGATION_CROWDSEC_CTI_KEY`, `INVESTIGATION_ABUSEIPDB_KEY`, `INVESTIGATION_GREYNOISE_KEY` | — | The free keys of the reputation services an [investigation](#who-is-behind-an-attack-investigating-an-address) asks (**secret**: better in the `--env-file`); each receives only the address investigated. `none` removes one. Written to `site.env`, kept by later runs |
+| `INVESTIGATION_RDAP`, `INVESTIGATION_REVERSE_DNS` | `on` | `off` stops asking the internet registry, or the address's name, during an investigation |
 | `ALERTS_PAGE_URL` | — | The monitoring page's link in each message (`https://…`), or `none` |
 
 ### What `install.sh` writes on the server
