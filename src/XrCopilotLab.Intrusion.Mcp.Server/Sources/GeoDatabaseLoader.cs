@@ -31,8 +31,26 @@ public static class GeoDatabaseLoader
     public static IGeoLocator Load(GeoOptions options, ILogger logger)
     {
         var places = LoadPlaces(options, logger);
-        var owners = LoadOwners(options.DbIpAsnLiteCsv, logger);
+        var owners = LoadOwners(AsnPath(options, logger), logger);
         return owners is null ? places : new OwnerAwareGeo(places, owners, DbIpAttribution);
+    }
+
+    /// <summary>The ASN file's name next to the city file, where <c>xrc-geo update</c> puts both.</summary>
+    public const string AsnFileName = "dbip-asn-lite.csv.gz";
+
+    /// <summary>
+    /// The ASN file: the one configured, or else the one next to the city file. An upgrade keeps the customer's
+    /// appsettings.Production.json, written before Geo:DbIpAsnLiteCsv existed: without this, such a host would never use
+    /// the file <c>xrc-geo update</c> downloaded.
+    /// </summary>
+    public static string? AsnPath(GeoOptions options, ILogger? logger = null)
+    {
+        if (!string.IsNullOrWhiteSpace(options.DbIpAsnLiteCsv)) return options.DbIpAsnLiteCsv;
+        if (string.IsNullOrWhiteSpace(options.DbIpCityLiteCsv) || Path.GetDirectoryName(options.DbIpCityLiteCsv) is not { Length: > 0 } dir) return null;
+        var sibling = Path.Combine(dir, AsnFileName);
+        if (!File.Exists(sibling)) return null;
+        logger?.LogInformation("Geo:DbIpAsnLiteCsv not set: using {Path}, next to the city file", sibling);
+        return sibling;
     }
 
     private static AsnRangeTable? LoadOwners(string? path, ILogger logger)
