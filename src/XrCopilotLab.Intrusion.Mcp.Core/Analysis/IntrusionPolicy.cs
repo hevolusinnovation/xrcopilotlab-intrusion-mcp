@@ -36,7 +36,7 @@ public sealed class IntrusionPolicy
 
     /// <summary>The highest status that means an attack request got an answer (dangerous): 399 counts redirects too, 299
     /// only pages served (for a site that redirects every unknown path, e.g. to HTTPS or to a login).</summary>
-    public int SucceededStatusMax { get; set; } = 399;
+    public int SucceededStatusMax { get; set; } = 299;
 
     public bool IsAllowedCountry(string? code) =>
         code is null || AllowedCountries.Count == 0 || AllowedCountries.Contains(code, StringComparer.OrdinalIgnoreCase);

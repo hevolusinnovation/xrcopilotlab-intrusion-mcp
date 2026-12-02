@@ -205,8 +205,8 @@ public class ThreatLevelTests
         Assert.Equal("dangerous", served.Level);
 
         var redirected = new[] { Web(0, "203.0.113.42", "/.env", 301, "env-file") };
-        Assert.Equal("dangerous", Only(redirected).Level);
-        Assert.Equal("targeted", Only(redirected, new IntrusionPolicy { SucceededStatusMax = 299 }).Level);
+        Assert.Equal("targeted", Only(redirected).Level);
+        Assert.Equal("dangerous", Only(redirected, new IntrusionPolicy { SucceededStatusMax = 399 }).Level);
     }
 
     [Fact]

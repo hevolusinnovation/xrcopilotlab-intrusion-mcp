@@ -10,7 +10,7 @@ namespace XrCopilotLab.Intrusion.Mcp.Core.Analysis;
 /// from what happened in its events. Pure: the events of the address in the period and what the analyzer already
 /// worked out about them come in as data.
 /// <list type="bullet">
-/// <item><b>dangerous</b>: an exploit or a sensitive file answered 2xx/3xx (up to <see cref="IntrusionPolicy.SucceededStatusMax"/>),
+/// <item><b>dangerous</b>: an exploit or a sensitive file answered 2xx (up to <see cref="IntrusionPolicy.SucceededStatusMax"/>),
 /// a suspicious login (after failures, from an unexpected country), activity inside the host tied to it, the host
 /// calling it (C2 or any outbound IDS alert), text for an AI delivered in a request body the site answered 2xx.</item>
 /// <item><b>targeted</b>: login failures (SSH, web, mail) from <see cref="IntrusionPolicy.MediumAttempts"/> or a

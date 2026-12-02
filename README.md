@@ -211,7 +211,7 @@ gets a **threat level**, decided by **what happened**:
 ```mermaid
 flowchart LR
   N[noise · grey<br/>closed ports, pages that do not exist,<br/>refused exploits, a few login tries] --> T[targeted · orange<br/>brute force over the threshold,<br/>exploit against a page that exists,<br/>20+ requests, back for over an hour,<br/>blacklist, ban, text for the AI]
-  T --> D[dangerous · red<br/>an attack answered 2xx/3xx,<br/>login after failures or from abroad,<br/>activity inside the host, the host calling it]
+  T --> D[dangerous · red<br/>an attack answered 2xx,<br/>login after failures or from abroad,<br/>activity inside the host, the host calling it]
 ```
 
 | Level | When | Facts (`explanation[].code`) |
@@ -1798,7 +1798,7 @@ records the key's id as its source (`mcp:propose`, `api:propose`).
 | `Policy:MediumAttempts` | 10 | attempts that make an address medium severity; also the SSH, web and mail login failures that make it [targeted](#noise-targeted-dangerous) |
 | `Policy:TargetedMinRequests` | 20 | attack requests (web, WAF, fail2ban web jails) that make an address targeted |
 | `Policy:TargetedMinSpanMinutes` / `TargetedSpanMinRequests` | 60 / 5 | requests or login tries spread over this many minutes, at least this many, make an address targeted (firewall blocks do not count) |
-| `Policy:SucceededStatusMax` | 399 | the highest status that means an exploit or a sensitive file got an answer (dangerous); 299 leaves redirects out, for a site that redirects every unknown path (to HTTPS, to a login) |
+| `Policy:SucceededStatusMax` | 299 | the highest status that means an exploit or a sensitive file got an answer (dangerous); 299 leaves redirects out, for a site that redirects every unknown path (to HTTPS, to a login) |
 
 Geolocation in the `logs` mode uses **DB-IP Lite** (https://db-ip.com/db/lite.php, CC BY 4.0: commercial use allowed,
 attribution returned in every answer). The file is not in the repository: download it on the host. The DB-IP CSV

@@ -4,7 +4,7 @@ namespace XrCopilotLab.Intrusion.Mcp.Core.Analysis;
 /// What an address actually achieved, from the facts in the logs (not from what it tried):
 /// <see cref="Noise"/> automatic scans that were refused or found nothing, <see cref="Targeted"/> it really worked on
 /// this server (brute force over the threshold, exploits against paths that exist, hours of requests, a blacklist, a
-/// ban), <see cref="Dangerous"/> something got through (an attack answered 2xx/3xx, a suspicious login, activity inside
+/// ban), <see cref="Dangerous"/> something got through (an attack answered 2xx, a suspicious login, activity inside
 /// the host, the host calling a controller). Ordered: a higher value is worse. The JSON carries the lowercase name.
 /// </summary>
 public enum ThreatLevel

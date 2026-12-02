@@ -41,7 +41,7 @@ public sealed class IntrusionTools(QueryScope scope, IHttpContextAccessor http, 
     private const string LevelHelp =
         "Lowest threat level to list: noise (automatic scans refused or that found nothing), targeted (worked on this server: brute force over " +
         "the threshold, exploits against paths that exist, hours of requests, a blacklist, a ban), dangerous (something got through: an attack " +
-        "answered 2xx/3xx, a suspicious login, activity inside the host, the host calling a controller). Default targeted: the noise stays " +
+        "answered 2xx, a suspicious login, activity inside the host, the host calling a controller). Default targeted: the noise stays " +
         "counted in byLevel and noiseSummary.";
 
     private const string PeriodHelp = "Hours back from now. Default 24, max 720 (30 days). Ignored when since is given.";
