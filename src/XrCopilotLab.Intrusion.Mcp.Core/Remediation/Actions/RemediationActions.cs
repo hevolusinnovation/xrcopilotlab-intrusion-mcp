@@ -16,5 +16,6 @@ public static class RemediationActions
             new WafBlockingAction(),
             EgressBlockingAction.Dns,
             EgressBlockingAction.Ip,
+            new CrowdsecBouncerAction(),
         }.ToDictionary(a => a.Id, StringComparer.Ordinal).AsReadOnly();
 }

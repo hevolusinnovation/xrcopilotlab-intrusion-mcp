@@ -98,6 +98,7 @@ public sealed class LinuxHostSystem(TimeSpan? timeout = null) : IHostSystem
             RedirectStandardInput = true,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
+        Alerts.AlertOptions.ScrubChildEnvironment(psi);
 
         Process process;
         try

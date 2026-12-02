@@ -100,6 +100,14 @@ public static class AttackCatalog
         e.Kind == LogEventKind.IdsAlert && e.Outbound && FromIdsAlert(e) != AttackType.CommandAndControl;
 
     /// <summary>
+    /// The parts of a CrowdSec scenario name that mark a scan (looking around, not working on the server). The one list
+    /// of truth: <see cref="CrowdsecPromotes"/> reads it, and the firewall bouncer's <c>scenarios_not_containing</c>
+    /// (guardians.sh) must hold exactly these, so the bouncer never blocks an address the toolkit calls noise.
+    /// </summary>
+    public static readonly IReadOnlyList<string> CrowdsecScanMarkers =
+        ["probing", "crawl", "sensitive-files", "open-proxy", "bad-user-agent", "scan", "admin-interface"];
+
+    /// <summary>
     /// Whether a CrowdSec scenario says an address really worked on this server (brute force, an exploit, a backdoor
     /// attempt) rather than looked around (probing, crawling, sensitive files, a bad user agent, an open proxy, a port
     /// scan). CrowdSec alerts and bans on its own say nothing more than the requests behind them: only the first kind
@@ -108,8 +116,7 @@ public static class AttackCatalog
     public static bool CrowdsecPromotes(string? scenario)
     {
         var s = (scenario ?? "").ToLowerInvariant();
-        string[] scans = ["probing", "crawl", "sensitive-files", "open-proxy", "bad-user-agent", "scan", "admin-interface"];
-        if (scans.Any(x => s.Contains(x, StringComparison.Ordinal))) return false;
+        if (CrowdsecScanMarkers.Any(x => s.Contains(x, StringComparison.Ordinal))) return false;
         if (s.Contains("backdoor", StringComparison.Ordinal)) return true;
         return FromScenario(s) is AttackType.SshBruteForce or AttackType.WebLoginBruteForce or AttackType.MailLoginBruteForce or AttackType.WebExploitAttempt;
     }

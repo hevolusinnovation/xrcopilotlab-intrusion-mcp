@@ -32,6 +32,8 @@ public sealed record HostFacts(
 /// the services they protect (<c>sshd</c>, <c>nginx</c>). <c>Mode</c> is <c>detection</c> (it only reports),
 /// <c>blocking</c> (it stops traffic) or null when it does not apply. <c>Managed</c>: configured by
 /// <c>install.sh --with</c>. <c>LogReadable</c> is false when the log exists but the toolkit cannot open it.
+/// <c>Wanted</c>: for a guardian the toolkit switches on and off by an approved fix (CrowdSec's bouncer), what its mode
+/// file asks for (<c>on</c> or <c>off</c>); null otherwise.
 /// </summary>
 public sealed record GuardianFacts(
     string Name,
@@ -45,7 +47,8 @@ public sealed record GuardianFacts(
     bool LogReadable,
     DateTimeOffset? LogUpdated,
     DateTimeOffset? RulesUpdated = null,
-    string? Note = null);
+    string? Note = null,
+    string? Wanted = null);
 
 /// <summary>A TCP port open to the network. <c>Public</c>: bound to every address or to one that is not loopback.</summary>
 public sealed record ListeningPort(int Port, string Address, bool Public);

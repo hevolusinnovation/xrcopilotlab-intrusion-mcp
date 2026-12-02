@@ -297,11 +297,11 @@ const TYPES_ = { it: {
 } };
 const GUARDIANS_ = { it: {
   sshd: "Accesso remoto (SSH)", nginx: "Server web", ufw: "Firewall", fail2ban: "fail2ban · banna chi sbaglia password",
-  crowdsec: "CrowdSec · riconosce gli attacchi", suricata: "Suricata · controlla la rete", falco: "Falco · controlla dentro il server",
+  crowdsec: "CrowdSec · riconosce gli attacchi", "crowdsec-bouncer": "Bouncer di CrowdSec · blocca chi attacca", suricata: "Suricata · controlla la rete", falco: "Falco · controlla dentro il server",
   modsecurity: "ModSecurity · filtra il web", "egress-dns": "Filtro siti malevoli · VPN", "egress-ip": "Filtro indirizzi malevoli · VPN", wireguard: "WireGuard · VPN di dipendenti e sedi",
 }, en: {
   sshd: "Remote access (SSH)", nginx: "Web server", ufw: "Firewall", fail2ban: "fail2ban · bans wrong passwords",
-  crowdsec: "CrowdSec · recognises attacks", suricata: "Suricata · watches the network", falco: "Falco · watches inside the host",
+  crowdsec: "CrowdSec · recognises attacks", "crowdsec-bouncer": "CrowdSec bouncer · blocks attackers", suricata: "Suricata · watches the network", falco: "Falco · watches inside the host",
   modsecurity: "ModSecurity · filters the web", "egress-dns": "Malicious sites filter · VPN", "egress-ip": "Malicious addresses filter · VPN", wireguard: "WireGuard · VPN for staff and sites",
 } };
 const STATUS_ = { it: { ok: "attivo", stopped: "FERMO", "log-unreadable": "log non leggibile", missing: "non installato" },
@@ -320,6 +320,8 @@ const FINDINGS = {
   "lab-image": ["Questo è il server di prova del laboratorio", "È fatto per essere attaccato: utenti di prova, password note, chiavi VPN date apposta all'attaccante. Non collegarci una rete, utenti o un sito veri. Per un server vero (VPS, mini PC, container) installa il pacchetto con install.sh: stesso toolkit, stesse difese, senza niente di prova."],
   "ai-prompt-injection": ["Qualcuno ha scritto istruzioni per un'AI", "L'assistente le riporta come prova e non le esegue. Se hai un chatbot o un agente che legge quello che scrivono i visitatori (moduli, email, ticket), non fargli mai avviare un'azione senza l'approvazione di una persona."],
   "industrial-probes": ["Qualcuno cerca sistemi industriali", "Verifica che nessuna porta di PLC o SCADA sia raggiungibile da internet, qui o su altri server della rete."],
+  "crowdsec-no-bouncer": ["CrowdSec riconosce gli attacchi ma non ne blocca nessuno", "Accendi il bouncer di CrowdSec con la correzione del catalogo crowdsec-enable-bouncer (sudo xrc-remediate): blocca solo gli attacchi veri, mai le scansioni. Le decisioni contro gli indirizzi fidati, la VPN e il server stesso vengono tolte e non ne nascono di nuove; la lista della community è esclusa. Se il bouncer l'hai installato tu, il toolkit non lo tocca: accendilo tu, con la lista bianca dei tuoi indirizzi."],
+  "crowdsec-bouncer-unexpected": ["Il bouncer di CrowdSec blocca senza un'approvazione", "Il toolkit lo accende solo con la correzione approvata crowdsec-enable-bouncer, che controlla che tu possa ancora entrare. Se non sei stato tu ad accenderlo, spegnilo."],
   "waf-missing": ["Nessun firewall web legge le richieste", "Installa ModSecurity con le regole OWASP in sola osservazione: vede SQL injection, XSS e comandi in ogni richiesta, anche nel corpo delle POST, e non blocca niente."],
   "waf-detection-only": ["Il firewall web osserva soltanto", "Lascialo osservare un paio di settimane: se tra quello che avrebbe bloccato non ci sono richieste dei tuoi utenti, si può passare al blocco."],
   "egress-dns-observe-only": ["Il filtro dei siti malevoli osserva soltanto", "Lascialo osservare una o due settimane: se nel registro non compaiono siti dei tuoi utenti, si può passare al blocco. Un sito legittimo finito per errore nell'elenco si sblocca con `sudo xrc-egress allow <sito>`."],

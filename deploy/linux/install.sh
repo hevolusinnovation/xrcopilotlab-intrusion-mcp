@@ -36,8 +36,16 @@
 #   TRUSTED_SOURCES the addresses and networks the administrators work from, separated by spaces or commas: IPv4/IPv6
 #                   addresses or CIDR networks (TRUSTED_SOURCES="203.0.113.10 10.88.0.0/24 192.168.10.0/24"). Never
 #                   attackers, never on the map: their activity is shown apart as administration. TRUSTED_SOURCES=none
-#                   forgets them.
+#                   forgets them. With CrowdSec installed they are also its whitelist
+#                   (/etc/crowdsec/parsers/s02-enrich/xrcopilotlab-trusted.yaml, with the VPN's networks, the networks
+#                   behind its routers and loopback; also an allowlist on CrowdSec 1.6.8+): CrowdSec takes no new
+#                   decision against them, and switching the bouncer on removes the ones it had already taken.
+#   CROWDSEC_BOUNCER_COMMUNITY
+#                   off (default) or on, with --with crowdsec: whether CrowdSec's firewall bouncer, once switched on by
+#                   an approved fix (xrc-remediate approve, crowdsec-enable-bouncer), also blocks the community blocklist
 #   Each is kept by later runs that do not give it.
+# Alerts on the phone (Telegram) for a new dangerous address, a COMPROMISED server or a new incident: off until
+# sudo xrc-alerts telegram (asks the bot's token, hidden, and finds the chat); xrc-alerts test, status, off.
 # Every run records, as root, when it ran and the files it wrote (/var/lib/xrcopilotlab-toolkit: maintenance.log,
 # managed.tsv): the toolkit does not report its own units, nor Falco's alerts on its own accounts and sudoers rule, as an
 # intruder's.
@@ -248,8 +256,16 @@ if [[ -n "${TRUSTED_SOURCES:-}" ]]; then
   if [[ ${#TRUSTED_LINES[@]} -eq 0 ]]; then echo "trusted sources: none"; else echo "trusted sources: ${TRUSTED_LINES[*]#*=}"; fi
 fi
 [[ -f "$ETC_DIR/site.env" ]] && echo "site settings: $ETC_DIR/site.env"
+# CrowdSec's whitelist follows the trusted sources just written (and the VPN's networks): rewritten on every run where
+# CrowdSec is installed, by the program just installed (xrc-crowdsec whitelist), with the service's own checks.
+crowdsec_whitelist || true
 
 [[ $DASHBOARD -eq 1 ]] && dashboard_setup
+
+# The alerts on the phone: the command is always there (it is small); they stay off until sudo xrc-alerts telegram.
+# alerts.env, if there is one, is the customer's: kept, only its mode and owner put right.
+install -m 0755 "$HERE/xrc-alerts" /usr/local/sbin/xrc-alerts
+if [[ -f "$ETC_DIR/alerts.env" ]]; then chgrp "$USER_NAME" "$ETC_DIR/alerts.env" && chmod 0640 "$ETC_DIR/alerts.env"; echo "alerts: $ETC_DIR/alerts.env kept"; fi
 
 install -m 0644 "$HERE/$SERVICE.service" "$UNIT"
 managed_record "$UNIT"

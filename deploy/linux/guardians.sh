@@ -1,7 +1,7 @@
 # The security packages ("guardians") the toolkit reads, installed on request: install.sh --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,egressfilter,audit,remediation
 # Sourced by install.sh, as root. Every function is idempotent: a package already there is configured, not reinstalled,
 # and a configuration this script did not write is left alone. Everything runs in detection mode: nothing here blocks
-# traffic that fail2ban would not already block. UFW is never switched on: a firewall turned on by a script can lock
+# traffic that fail2ban would not already block (CrowdSec's bouncer is installed off; only an approved fix switches it on). UFW is never switched on: a firewall turned on by a script can lock
 # everyone out of SSH.
 
 GUARDIANS_SUPPORTED="fail2ban crowdsec suricata falco modsecurity wireguard egressfilter audit remediation"
@@ -102,35 +102,71 @@ guardian_fail2ban() {
   systemctl enable --now fail2ban >/dev/null 2>&1 || true
 }
 
-# CrowdSec from its own repository (Ubuntu's is years old), detection only: no bouncer is installed.
+# apt_install, also during an image build (install.sh --no-start), where systemd is not running: CrowdSec's postinst runs
+# `cscli setup`, which calls `systemctl show` by absolute path, and returns an error without a running systemd, so dpkg
+# aborts the whole build. When systemd is not running, the install runs with systemctl swapped for a no-op.
+apt_install_offline_safe() {
+  if [[ -d /run/systemd/system ]]; then apt_install "$@"; return; fi
+  apt_install_without_systemctl "$@"
+}
+
+# apt_install with systemctl swapped for a no-op just for this install, then restored: the packages' scripts can neither
+# start nor enable nor unmask a service. ONLY where systemd is not running (an image build): on a live host a kill
+# between the two mv's would leave it without systemctl, so there it refuses.
+apt_install_without_systemctl() {
+  if [[ -d /run/systemd/system ]]; then
+    echo "apt_install_without_systemctl: systemd is running, systemctl is never replaced on a live host" >&2; return 1
+  fi
+  local sc saved="" rc=0
+  sc="$(command -v systemctl || true)"
+  if [[ -n "$sc" ]]; then
+    saved="$sc.xrc-real"; mv "$sc" "$saved"
+    printf '#!/bin/sh\nexit 0\n' > "$sc" && chmod +x "$sc"
+  fi
+  apt_install "$@" || rc=$?
+  [[ -n "$saved" ]] && mv -f "$saved" "$sc"
+  return $rc
+}
+
+crowdsec_repo() {
+  . /etc/os-release
+  apt_install ca-certificates curl gnupg
+  install -d -m 0755 /etc/apt/keyrings
+  [[ -f /etc/apt/keyrings/crowdsec.gpg ]] || curl -fsSL https://packagecloud.io/crowdsec/crowdsec/gpgkey | gpg --dearmor -o /etc/apt/keyrings/crowdsec.gpg
+  printf 'deb [signed-by=/etc/apt/keyrings/crowdsec.gpg] https://packagecloud.io/crowdsec/crowdsec/%s/ %s main\n' "$ID" "$VERSION_CODENAME" \
+    > /etc/apt/sources.list.d/crowdsec.list
+}
+
+# CrowdSec from its own repository (Ubuntu's is years old), and its firewall bouncer installed OFF: CrowdSec only
+# recognises attacks. The bouncer is switched on only by an approved fix (xrc-remediate, crowdsec-enable-bouncer), which
+# writes "on" in $CROWDSEC_CONF/bouncer-mode; xrcopilotlab-crowdsec-bouncer-apply.service applies it. The mode file is
+# written only when missing, always as "off": a reinstall never turns an approved bouncer off (as for the WAF). The
+# mode file is also what makes the bouncer the toolkit's: a bouncer installed without it is the customer's, left alone.
+#   CROWDSEC_BOUNCER_COMMUNITY  off (default) or on: whether the bouncer also blocks CrowdSec's community blocklist
+#                               (CAPI), on top of what this server's CrowdSec decided. Off by default: the trusted
+#                               sources' whitelist does not stop those decisions on a CrowdSec without allowlists.
+#                               Kept by later runs.
+CROWDSEC_CONF=/etc/xrcopilotlab-crowdsec
+CROWDSEC_STATE=/var/lib/xrcopilotlab-crowdsec
+CROWDSEC_BOUNCER_PKG=crowdsec-firewall-bouncer-iptables
+CROWDSEC_BOUNCER_NFT=crowdsec-firewall-bouncer-nftables
+CROWDSEC_BOUNCER_UNIT=crowdsec-firewall-bouncer
+CROWDSEC_BOUNCER_LOCAL=/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml.local
+# The bouncer starts only when this file exists: written by xrc-crowdsec apply after an approved fix, removed when off.
+CROWDSEC_BOUNCER_FLAG=$CROWDSEC_CONF/bouncer-enabled
+CROWDSEC_BOUNCER_DROPIN=/etc/systemd/system/$CROWDSEC_BOUNCER_UNIT.service.d/xrcopilotlab.conf
+
 guardian_crowdsec() {
+  local customer=0
+  # A bouncer installed without the toolkit (no mode file of ours) is the customer's: not configured, not switched
+  # on or off, no catalogue fix for it.
+  if [[ ! -f "$CROWDSEC_CONF/bouncer-mode" ]] && { installed "$CROWDSEC_BOUNCER_PKG" || installed "$CROWDSEC_BOUNCER_NFT"; }; then customer=1; fi
   if installed crowdsec; then
     echo "crowdsec: already installed"
   else
-    echo "crowdsec: installing from packagecloud.io/crowdsec (detection only, no bouncer)"
-    . /etc/os-release
-    apt_install ca-certificates curl gnupg
-    install -d -m 0755 /etc/apt/keyrings
-    [[ -f /etc/apt/keyrings/crowdsec.gpg ]] || curl -fsSL https://packagecloud.io/crowdsec/crowdsec/gpgkey | gpg --dearmor -o /etc/apt/keyrings/crowdsec.gpg
-    printf 'deb [signed-by=/etc/apt/keyrings/crowdsec.gpg] https://packagecloud.io/crowdsec/crowdsec/%s/ %s main\n' "$ID" "$VERSION_CODENAME" \
-      > /etc/apt/sources.list.d/crowdsec.list
-    # crowdsec's postinst runs `cscli setup`, which calls `systemctl show` by absolute path; during an image build there
-    # is no running systemd (install.sh --no-start), so that returns an error and dpkg aborts the whole build. When
-    # systemd is not running, swap systemctl for a no-op just for this install, then restore it. (`systemctl enable`,
-    # used elsewhere at build, works offline on the real binary; only `show` needs a running bus, so this is safe.)
-    if [[ -d /run/systemd/system ]]; then
-      apt_install crowdsec
-    else
-      local sc saved="" rc=0
-      sc="$(command -v systemctl || true)"
-      if [[ -n "$sc" ]]; then
-        saved="$sc.xrc-real"; mv "$sc" "$saved"
-        printf '#!/bin/sh\nexit 0\n' > "$sc" && chmod +x "$sc"
-      fi
-      apt_install crowdsec || rc=$?
-      [[ -n "$saved" ]] && mv -f "$saved" "$sc"
-      [[ $rc -eq 0 ]] || return 1
-    fi
+    echo "crowdsec: installing from packagecloud.io/crowdsec (detection only)"
+    crowdsec_repo
+    apt_install_offline_safe crowdsec || return 1
   fi
   systemctl enable --now crowdsec >/dev/null 2>&1 || true
   # The toolkit reads CrowdSec's log as group adm. CrowdSec writes it 0600 root and may not have created it yet at
@@ -138,7 +174,139 @@ guardian_crowdsec() {
   # appends and keeps it, and its rotation keeps the mode of the file it replaces. Never truncate an existing log.
   [[ -f /var/log/crowdsec.log ]] || install -m 0640 -g adm /dev/null /var/log/crowdsec.log
   chgrp adm /var/log/crowdsec.log 2>/dev/null && chmod 0640 /var/log/crowdsec.log 2>/dev/null || true
+  install -m 0755 "$HERE/xrc-crowdsec" /usr/local/sbin/xrc-crowdsec
+
+  if [[ $customer -eq 1 ]]; then
+    echo "crowdsec: a firewall bouncer installed without the toolkit is there: it is yours, left as it is (not configured, not switched on or off)"
+    return 0
+  fi
+  crowdsec_bouncer_install || return 1
+
+  # Oneshot: xrc-remediate restarts it and reads state.json once it has finished. Never PrivateNetwork: it must see the
+  # host's firewall. Not started at boot: the bouncer's own unit, enabled or not, is what survives a reboot. It writes
+  # CrowdSec's whitelist and, with cscli, its allowlist and decisions.
+  cat > /etc/systemd/system/xrcopilotlab-crowdsec-bouncer-apply.service <<UNIT
+[Unit]
+Description=XRCopilotLab: apply CrowdSec's firewall bouncer mode (off or on) and check its firewall rules
+After=crowdsec.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/xrc-crowdsec apply
+TimeoutStartSec=3min
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=$CROWDSEC_STATE $CROWDSEC_CONF -/etc/crowdsec -/var/lib/crowdsec -/etc/systemd/system /run
+PrivateTmp=true
+UNIT
+  managed_record /etc/systemd/system/xrcopilotlab-crowdsec-bouncer-apply.service
+  # The approved fixes write the mode file from a sandbox: an xrc-remediate older than this bouncer cannot (read-only
+  # /etc/xrcopilotlab-crowdsec). Update it with the same package, it changes nothing else.
+  if [[ -x /usr/local/sbin/xrc-remediate ]] && ! grep -q -- '-/etc/xrcopilotlab-crowdsec' /usr/local/sbin/xrc-remediate \
+     && [[ " ${WITH[*]:-} " != *" remediation "* ]]; then
+    echo "crowdsec: xrc-remediate is older than the bouncer and could not switch it on: updating it (--with remediation)"
+    guardian_remediation
+  fi
   return 0
+}
+
+# The toolkit's bouncer. Its mode file, its configuration and a systemd drop-in come first, then the package. The drop-in
+# makes every start conditional on $CROWDSEC_BOUNCER_FLAG, which only xrc-crowdsec apply writes, after an approved fix:
+# the package's own script enables and starts the service with direct systemctl calls (neither policy-rc.d nor a mask
+# stops them), and systemd now skips that start silently. The same holds at boot and for anyone else.
+crowdsec_bouncer_install() {
+  local community="${CROWDSEC_BOUNCER_COMMUNITY:-}"
+  install -d -m 0755 "$CROWDSEC_CONF" "$CROWDSEC_STATE"
+  [[ -f "$CROWDSEC_CONF/bouncer-mode" ]] || printf 'off\n' > "$CROWDSEC_CONF/bouncer-mode"
+  chmod 0644 "$CROWDSEC_CONF/bouncer-mode"
+  if [[ -n "$community" ]]; then
+    [[ "$community" == on || "$community" == off ]] || { echo "crowdsec: CROWDSEC_BOUNCER_COMMUNITY must be on or off" >&2; return 1; }
+    printf '%s\n' "$community" > "$CROWDSEC_CONF/community"
+  fi
+  [[ -f "$CROWDSEC_CONF/community" ]] && community="$(head -n 1 "$CROWDSEC_CONF/community")"
+  [[ "$community" == on ]] || community=off
+  chmod 0644 "$CROWDSEC_CONF/community" 2>/dev/null || true
+  crowdsec_bouncer_config "$community"
+
+  install -d -m 0755 "$(dirname "$CROWDSEC_BOUNCER_DROPIN")"
+  cat > "$CROWDSEC_BOUNCER_DROPIN" <<UNIT
+# Written by xrcopilotlab-intrusion-mcp (install.sh --with crowdsec): the bouncer starts only after an approved fix
+# switched it on (xrc-remediate, crowdsec-enable-bouncer); xrc-crowdsec apply writes the file, and removes it when off.
+# Without it systemd skips any start: at install, at boot, by hand.
+[Unit]
+ConditionPathExists=$CROWDSEC_BOUNCER_FLAG
+UNIT
+  managed_record "$CROWDSEC_BOUNCER_DROPIN"
+  systemctl daemon-reload >/dev/null 2>&1 || true
+
+  if installed "$CROWDSEC_BOUNCER_NFT" && ! installed "$CROWDSEC_BOUNCER_PKG"; then
+    echo "crowdsec: $CROWDSEC_BOUNCER_NFT is installed: the iptables bouncer is not added next to it" >&2
+  elif ! installed "$CROWDSEC_BOUNCER_PKG"; then
+    echo "crowdsec: installing the firewall bouncer, off"
+    crowdsec_repo
+    if ! apt_install_offline_safe "$CROWDSEC_BOUNCER_PKG" ipset iptables; then
+      systemctl stop "$CROWDSEC_BOUNCER_UNIT" >/dev/null 2>&1 || true
+      echo "crowdsec: the firewall bouncer did not install: left off" >&2
+      return 1
+    fi
+  fi
+  # Off, unless an approved fix switched it on.
+  if [[ "$(head -n 1 "$CROWDSEC_CONF/bouncer-mode" | tr -d '[:space:]')" != on ]]; then
+    rm -f "$CROWDSEC_BOUNCER_FLAG"
+    systemctl disable --now "$CROWDSEC_BOUNCER_UNIT" >/dev/null 2>&1 || true
+    if systemctl is-active --quiet "$CROWDSEC_BOUNCER_UNIT" 2>/dev/null; then
+      systemctl stop "$CROWDSEC_BOUNCER_UNIT" >/dev/null 2>&1 || true
+      echo "crowdsec: WARNING: the firewall bouncer was running with the mode off: stopped (systemctl status $CROWDSEC_BOUNCER_UNIT)" >&2
+    fi
+    echo "crowdsec: firewall bouncer installed off (community blocklist $community). Switch it on: xrc-remediate"
+  else
+    echo "crowdsec: the firewall bouncer is on (an approved fix): kept"
+  fi
+  return 0
+}
+
+# The toolkit's part of the bouncer's configuration, in its .local file (merged over the package's, which keeps the API
+# key the package registered). Only the INPUT chain: what leaves through the VPN has its own filter. Scans are never
+# blocked: scenarios_not_containing holds exactly AttackCatalog.CrowdsecScanMarkers (a test keeps them equal).
+crowdsec_bouncer_config() {
+  local origins='[crowdsec, cscli, CAPI]'
+  [[ "$1" == off ]] && origins='[crowdsec, cscli]'
+  install -d -m 0755 "$(dirname "$CROWDSEC_BOUNCER_LOCAL")"
+  cat > "$CROWDSEC_BOUNCER_LOCAL.new" <<YAML
+# Written by xrcopilotlab-intrusion-mcp (install.sh --with crowdsec): merged over crowdsec-firewall-bouncer.yaml.
+# Rewritten at every install. Community blocklist (CAPI): CROWDSEC_BOUNCER_COMMUNITY=on|off.
+mode: iptables
+iptables_chains:
+  - INPUT
+supported_decisions_types:
+  - ban
+origins: $origins
+# crowdsec-scan-markers: begin
+scenarios_not_containing:
+  - probing
+  - crawl
+  - sensitive-files
+  - open-proxy
+  - bad-user-agent
+  - scan
+  - admin-interface
+# crowdsec-scan-markers: end
+YAML
+  chmod 0600 "$CROWDSEC_BOUNCER_LOCAL.new"
+  if [[ -f "$CROWDSEC_BOUNCER_LOCAL" ]] && cmp -s "$CROWDSEC_BOUNCER_LOCAL.new" "$CROWDSEC_BOUNCER_LOCAL"; then
+    rm -f "$CROWDSEC_BOUNCER_LOCAL.new"
+  else
+    mv -f "$CROWDSEC_BOUNCER_LOCAL.new" "$CROWDSEC_BOUNCER_LOCAL"
+  fi
+}
+
+# CrowdSec's whitelist of the trusted sources (site.env, as the service reads them), the VPN's networks, the networks
+# behind its routers and loopback, built by the toolkit's binary with the service's own validation, and its allowlist
+# (CrowdSec 1.6.8+): xrc-crowdsec whitelist. Called by install.sh once site.env is written and the program installed,
+# on every run where CrowdSec is installed: a new TRUSTED_SOURCES reaches CrowdSec at once.
+crowdsec_whitelist() {
+  installed crowdsec || return 0
+  "$HERE/xrc-crowdsec" whitelist || { echo "crowdsec: the whitelist could not be written: the previous one stays" >&2; return 1; }
 }
 
 # Suricata from the OISF repository (Ubuntu's 7.0 is out of support), as an IDS: it watches, it does not drop.
@@ -879,7 +1047,7 @@ ProtectSystem=strict
 ProtectHome=read-only
 NoNewPrivileges=yes
 PrivateTmp=yes
-ReadWritePaths=/var/lib/xrcopilotlab-remediation -/etc/ssh/sshd_config.d -/etc/nginx -/etc/modsecurity/xrcopilotlab -/etc/xrcopilotlab-egress -/etc/apt/apt.conf.d -/var/log/nginx -/var/log/modsecurity -/run/nginx.pid
+ReadWritePaths=/var/lib/xrcopilotlab-remediation -/etc/ssh/sshd_config.d -/etc/nginx -/etc/modsecurity/xrcopilotlab -/etc/xrcopilotlab-egress -/etc/xrcopilotlab-crowdsec -/etc/apt/apt.conf.d -/var/log/nginx -/var/log/modsecurity -/run/nginx.pid
 Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 # sandbox: end
 
@@ -905,6 +1073,13 @@ guardians_start() {
         systemctl daemon-reload
         systemctl enable "$FALCO_SERVICE" >/dev/null 2>&1 || true
         systemctl restart "$FALCO_SERVICE" ;;
+      crowdsec)
+        # The mode as it is (off after an install, on after an approved fix): the bouncer and state.json follow it.
+        # Only the toolkit's bouncer: a customer's has no mode file and is never touched.
+        [[ -f "$CROWDSEC_CONF/bouncer-mode" ]] || continue
+        systemctl daemon-reload
+        systemctl restart xrcopilotlab-crowdsec-bouncer-apply.service \
+          || echo "crowdsec: the bouncer mode could not be applied: xrc-crowdsec status, journalctl -u xrcopilotlab-crowdsec-bouncer-apply" >&2 ;;
       modsecurity)
         # A restart, not a reload: ModSecurity opens its audit log once, when nginx starts.
         [[ -f "$MODSEC_NGINX" ]] && systemctl restart nginx ;;
