@@ -108,6 +108,19 @@ th { position: sticky; top: 0; background: var(--panel); color: var(--muted); fo
 td.num { font-variant-numeric: tabular-nums; text-align: right; }
 .sev { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11px; font-weight: 600; color: #0f1419; }
 .sev-Low { background: var(--low); } .sev-Medium { background: var(--medium); } .sev-High { background: var(--high); } .sev-Critical { background: var(--critical); color: #fff; }
+/* Livelli di minaccia: rosso pericoloso, arancione mirato, grigio rumore (gli stessi colori della gravità). */
+.lvl { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11px; font-weight: 600; color: #0f1419; }
+.lvl-dangerous { background: var(--critical); color: #fff; } .lvl-targeted { background: var(--high); } .lvl-noise { background: var(--low); }
+.chips { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.chip { background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; cursor: pointer; font: 600 11px system-ui, sans-serif; }
+.chip.on { background: var(--bg); color: var(--text); border-color: var(--accent); }
+.chip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
+td.why { white-space: normal; min-width: 260px; max-width: 460px; font-size: 12px; }
+td.why code, .leaflet-popup-content code { font: 11px ui-monospace, Menlo, monospace; word-break: break-all; }
+.map-ctl { background: rgba(22,29,36,.92); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font: 12px system-ui, sans-serif; max-width: 260px; }
+.map-ctl label { cursor: pointer; display: flex; gap: 6px; align-items: center; font-weight: 600; }
+.map-ctl .muted { margin-top: 3px; font-size: 11px; }
+.map-ctl .muted:empty { display: none; }
 .dot { border-radius: 50%; border: 2px solid rgba(255,255,255,.85); box-shadow: 0 0 0 0 currentColor; }
 .dot.new { animation: pulse 1.4s ease-out 3; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 currentColor; } 100% { box-shadow: 0 0 0 18px transparent; } }
@@ -168,13 +181,14 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
           <option value="24" selected data-i18n="h24">ultime 24 ore</option>
           <option value="168" data-i18n="h168">ultima settimana</option>
         </select>
+        <span class="chips" id="chips"></span>
         <span id="updated"></span>
         <span id="attribution" class="muted" style="margin-left:auto"></span>
         <span class="error" id="error"></span>
       </div>
       <table>
-        <thead><tr><th data-i18n="thSeverity">Gravità</th><th data-i18n="thAddress">Indirizzo</th><th data-i18n="thCity">Città</th><th data-i18n="thType">Tipo di attacco</th><th class="num" data-i18n="thAttempts">Tentativi</th><th class="num" data-i18n="thBlocks">Blocchi</th><th data-i18n="thBanned">Bannato</th><th data-i18n="thLast">Ultimo evento</th></tr></thead>
-        <tbody id="rows"><tr><td colspan="8" class="muted" data-i18n="waiting">In attesa dei dati…</td></tr></tbody>
+        <thead><tr><th data-i18n="thLevel">Livello</th><th data-i18n="thSeverity">Gravità</th><th data-i18n="thAddress">Indirizzo</th><th data-i18n="thCity">Città</th><th data-i18n="thWhy">Cosa è successo</th><th data-i18n="thType">Tipo di attacco</th><th class="num" data-i18n="thAttempts">Tentativi</th><th class="num" data-i18n="thBlocks">Blocchi</th><th data-i18n="thBanned">Bannato</th><th data-i18n="thLast">Ultimo evento</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="10" class="muted" data-i18n="waiting">In attesa dei dati…</td></tr></tbody>
       </table>
     </div>
   </main>
@@ -252,7 +266,6 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script>
-const COLORS = { Low: "#8b98a5", Medium: "#e3b341", High: "#f0883e", Critical: "#f85149" };
 // The page speaks Italian or English (IT|EN at the top, remembered in this browser). The API speaks English: in English
 // the findings show its own title and advice; in Italian, the texts below.
 let lang = "it";
@@ -372,7 +385,7 @@ const UI = {
     adviceIntro: "Proposte dei client MCP e consigli del SOC. Le decide una persona sul server con sudo xrc-remediate: la pagina le mostra soltanto, non applica niente da sola.",
     adviceEmpty: "Nessuna proposta o consiglio.", copyCmd: "Copia comando",
     stillOpen: "⚠ ancora attivo sul server", archived: "archiviato",
-    flagCompromised: "compromesso", flagLogin: "accesso riuscito", flagAi: "inganno AI",
+    flagLogin: "accesso riuscito", flagAi: "inganno AI",
     readOnly: "Questa pagina legge soltanto: non banna, non blocca e non cambia niente sul server. I comandi suggeriti vanno eseguiti da chi amministra il server. I consigli in «Da sistemare» sono quelli che un analista ha approvato nel processo SOC e inviati qui: il server li mostra soltanto, non li applica.",
     period: "Periodo", h1: "ultima ora", h24: "ultime 24 ore", h168: "ultima settimana",
     thSeverity: "Gravità", thAddress: "Indirizzo", thCity: "Città", thType: "Tipo di attacco", thAttempts: "Tentativi",
@@ -424,6 +437,39 @@ const UI = {
     confirmIn: (m, s) => `conferma entro ${m}:${String(s).padStart(2, "0")}, poi torna indietro da sola`, confirmExpired: "tempo scaduto: torna indietro da sola",
     updated: (t) => "aggiornato alle " + t, labData: "Dati di laboratorio · indirizzi di documentazione (RFC 5737), posizioni d'esempio",
     down: (e) => "il server non risponde (" + e + ")",
+    // Livelli di minaccia: decisi da cosa è successo. Le spiegazioni arrivano come codice e numeri (explanation[]): la
+    // frase si fa qui, così cambia con la lingua. Percorsi e account sono testo dell'attaccante, già passati da esc().
+    lvl_dangerous: "pericoloso", lvl_targeted: "mirato", lvl_noise: "rumore",
+    lvlHint_dangerous: "Qualcosa è passato: un attacco con risposta 2xx/3xx, un accesso sospetto, attività dentro il server, il server che lo chiama.",
+    lvlHint_targeted: "Ha provato davvero qualcosa su questo server: forza bruta oltre la soglia, exploit verso pagine che esistono, ore di richieste, lista nera, ban.",
+    lvlHint_noise: "Scansioni automatiche respinte o senza esito: porte chiuse, pagine che non esistono, pochi tentativi. Nessun accesso.",
+    chipAll: "tutti", thLevel: "Livello", thWhy: "Cosa è successo",
+    showNoise: (n) => `mostra il rumore (${n})`,
+    noiseLine: (n, b) => `Rumore di fondo: ${n} ${n === 1 ? "indirizzo" : "indirizzi"}, ${b} ${b === 1 ? "blocco" : "blocchi"} del firewall, nessuno è passato`,
+    flagCompromisedWhat: (w) => `compromesso: ${w}`, what_c2: "chiama un C2", what_host: "attività nel server",
+    ex_scan_ports: (e) => `ha bussato a porte chiuse: ${e.count} ${e.count === 1 ? "blocco" : "blocchi"} del firewall`,
+    ex_probe_files_not_found: (e) => e.count === 1 ? `ha cercato ${e.path}: non c'è` : `ha cercato file come ${e.path}: ${e.count} richieste, nessuno trovato`,
+    ex_probe_pages: (e) => `${e.count} ${e.count === 1 ? "richiesta" : "richieste"} da scanner, come ${e.path}`,
+    ex_login_rejected: (e) => `${e.count} ${e.count === 1 ? "tentativo" : "tentativi"} di accesso a ${e.where}, ${e.count === 1 ? "respinto" : "respinti"}`,
+    ex_login_bruteforce_rejected: (e) => `${e.count} richieste a ${e.where}, tutte respinte`,
+    ex_exploit_rejected: (e) => e.count === 1 ? "un exploit, respinto" : `${e.count} exploit, tutti respinti`,
+    ex_exploit_path_exists: (e) => `exploit verso ${e.path}, che esiste (risposta ${e.status})`,
+    ex_exploit_succeeded: (e) => `la pagina ${e.path} ha risposto ${e.status} a un attacco`,
+    ex_blacklisted: (e) => `è in una lista nera (${e.source})`,
+    ex_banned: (e) => `bannato da ${e.source}`,
+    ex_repeated: (e) => `è tornato per ${e.minutes >= 120 ? Math.round(e.minutes / 60) + " ore" : e.minutes + " minuti"}: ${e.count} tentativi`,
+    ex_login_after_failures: (e) => `è entrato come ${e.user} dopo ${e.count} tentativi falliti`,
+    ex_login_unexpected_country: (e) => `è entrato come ${e.user} da un Paese inatteso (${e.country})`,
+    ex_host_activity: (e) => `dopo essere entrato ha fatto ${e.count} ${e.count === 1 ? "azione" : "azioni"} dentro il server`,
+    ex_c2: () => "il server lo chiama: è un controllore di malware (C2)",
+    ex_prompt_injection: (e) => `ha scritto istruzioni per l'AI (${e.count})`,
+    ex_prompt_injection_delivered: () => "istruzioni per un'AI consegnate al sito, che ha risposto 2xx",
+    ex_campaign: (e) => `parte di una campagna sull'account ${e.user}`,
+    ex_ids: (e) => `${e.count} alert di Suricata`,
+    ex_waf_alerts: (e) => `${e.count} ${e.count === 1 ? "richiesta segnalata" : "richieste segnalate"} dal WAF`,
+    ex_flood: (e) => `${e.count} richieste oltre il limite`,
+    ex_ics_commands: (e) => `comandi a un protocollo industriale (${e.count})`,
+    ex_other: (e) => `${e.count} eventi`,
   },
   en: {
     simulated: "simulated data", sAttempts: "attempts", sAddresses: "addresses", sBanned: "banned now",
@@ -443,7 +489,7 @@ const UI = {
     adviceIntro: "Proposals from MCP clients and advice from the SOC. A person decides them on the server with sudo xrc-remediate: the page only shows them, it applies nothing by itself.",
     adviceEmpty: "No proposals or advice.", copyCmd: "Copy command",
     stillOpen: "⚠ still active on the host", archived: "archived",
-    flagCompromised: "compromised", flagLogin: "login succeeded", flagAi: "AI trick",
+    flagLogin: "login succeeded", flagAi: "AI trick",
     readOnly: "This page only reads: it does not ban, block or change anything on the host. The suggested commands are for whoever runs the host. The advice under «To fix» is what an analyst approved in the SOC process and sent here: the host only shows it, it never applies it.",
     period: "Period", h1: "last hour", h24: "last 24 hours", h168: "last week",
     thSeverity: "Severity", thAddress: "Address", thCity: "City", thType: "Attack type", thAttempts: "Attempts",
@@ -495,6 +541,37 @@ const UI = {
     confirmIn: (m, s) => `confirm within ${m}:${String(s).padStart(2, "0")}, then it reverts by itself`, confirmExpired: "time is up: it reverts by itself",
     updated: (t) => "updated at " + t, labData: "Lab data · documentation addresses (RFC 5737), example locations",
     down: (e) => "the server does not answer (" + e + ")",
+    lvl_dangerous: "dangerous", lvl_targeted: "targeted", lvl_noise: "noise",
+    lvlHint_dangerous: "Something got through: an attack answered 2xx/3xx, a suspicious login, activity inside the host, the host calling it.",
+    lvlHint_targeted: "It really worked on this host: brute force over the threshold, exploits against pages that exist, hours of requests, a blacklist, a ban.",
+    lvlHint_noise: "Automatic scans refused or with no result: closed ports, pages that do not exist, a few tries. No access.",
+    chipAll: "all", thLevel: "Level", thWhy: "What happened",
+    showNoise: (n) => `show noise (${n})`,
+    noiseLine: (n, b) => `Background noise: ${n} ${n === 1 ? "address" : "addresses"}, ${b} firewall ${b === 1 ? "block" : "blocks"}, none got through`,
+    flagCompromisedWhat: (w) => `compromised: ${w}`, what_c2: "calls a C2", what_host: "activity inside",
+    ex_scan_ports: (e) => `knocked on closed ports: ${e.count} firewall ${e.count === 1 ? "block" : "blocks"}`,
+    ex_probe_files_not_found: (e) => e.count === 1 ? `looked for ${e.path}: not there` : `looked for files like ${e.path}: ${e.count} requests, none found`,
+    ex_probe_pages: (e) => `${e.count} scanner ${e.count === 1 ? "request" : "requests"}, such as ${e.path}`,
+    ex_login_rejected: (e) => `${e.count} login ${e.count === 1 ? "try" : "tries"} on ${e.where}, refused`,
+    ex_login_bruteforce_rejected: (e) => `${e.count} requests to ${e.where}, all refused`,
+    ex_exploit_rejected: (e) => e.count === 1 ? "one exploit, refused" : `${e.count} exploits, all refused`,
+    ex_exploit_path_exists: (e) => `exploit against ${e.path}, which exists (answer ${e.status})`,
+    ex_exploit_succeeded: (e) => `the page ${e.path} answered ${e.status} to an attack`,
+    ex_blacklisted: (e) => `on a blacklist (${e.source})`,
+    ex_banned: (e) => `banned by ${e.source}`,
+    ex_repeated: (e) => `kept coming back for ${e.minutes >= 120 ? Math.round(e.minutes / 60) + " hours" : e.minutes + " minutes"}: ${e.count} tries`,
+    ex_login_after_failures: (e) => `logged in as ${e.user} after ${e.count} failed tries`,
+    ex_login_unexpected_country: (e) => `logged in as ${e.user} from an unexpected country (${e.country})`,
+    ex_host_activity: (e) => `once in, did ${e.count} ${e.count === 1 ? "thing" : "things"} inside the host`,
+    ex_c2: () => "the host calls it: a malware controller (C2)",
+    ex_prompt_injection: (e) => `wrote instructions for the AI (${e.count})`,
+    ex_prompt_injection_delivered: () => "instructions for an AI delivered to the site, which answered 2xx",
+    ex_campaign: (e) => `part of a campaign on the account ${e.user}`,
+    ex_ids: (e) => `${e.count} Suricata ${e.count === 1 ? "alert" : "alerts"}`,
+    ex_waf_alerts: (e) => `${e.count} ${e.count === 1 ? "request" : "requests"} flagged by the WAF`,
+    ex_flood: (e) => `${e.count} requests over the limit`,
+    ex_ics_commands: (e) => `commands to an industrial protocol (${e.count})`,
+    ex_other: (e) => `${e.count} events`,
   },
 };
 const t = (k, ...a) => { const v = pick(UI)[k] ?? UI.it[k]; return typeof v === "function" ? v(...a) : v; };
@@ -505,6 +582,31 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<"
 const time = (iso) => iso ? new Date(iso).toLocaleString(LOCALE(), { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" }) : "";
 const types = (list) => (list || []).map(x => pick(TYPES_)[x] || x).join(", ");
 const sev = (s) => pick(SEVERITY_)[s] || s;
+
+// Threat levels. Only the three names the server sends become a class or a key; anything else is noise.
+const LEVELS = ["dangerous", "targeted", "noise"];
+const levelOf = (x) => LEVELS.includes(x?.level) ? x.level : "noise";
+const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const levelColor = (l) => cssVar(l === "dangerous" ? "--critical" : l === "targeted" ? "--high" : "--low") || "#8b98a5";
+const levelBadge = (l) => `<span class="lvl lvl-${l}" title="${esc(t("lvlHint_" + l))}">${esc(t("lvl_" + l))}</span>`;
+const short = (v, n = 48) => { const x = String(v ?? ""); return x.length > n ? x.slice(0, n - 1) + "…" : x; };
+const SOURCES = { crowdsec: "CrowdSec", ids: "Suricata", fail2ban: "fail2ban" };
+// The explanation of a row in the reader's language, from the facts the server sent (code, numbers, path). The path and
+// the account are the attacker's text: escaped here, before they go into the sentence.
+function explain(r) {
+  return (r.explanation || []).map(e => {
+    const key = "ex_" + String(e.code || "").replace(/-/g, "_");
+    if (!(key in UI.it)) return esc(e.code);
+    const path = e.path ? `<code>${esc(short(e.path))}</code>` : "";
+    const service = { ssh: "SSH", web: "web", mail: "mail" }[e.service] || esc(e.service || "");
+    return t(key, { count: Number(e.count) || 0, status: Number(e.status) || "", minutes: Number(e.minutes) || 0, path,
+      where: path || service, user: esc(e.user || ""), country: esc(e.country || ""), source: SOURCES[e.source] || esc(e.source || "") });
+  }).join("; ");
+}
+// The noise on the map: hidden by default, the choice remembered in this browser.
+let showNoise = false;
+try { showNoise = localStorage.getItem("xrc-show-noise") === "1"; } catch { }
+let tableLevel = "all";
 
 // Behind the package's nginx the key is added by the proxy; opened directly, the page asks for it once per tab.
 // The same nginx serves the Mappa tab to anyone and asks a user and password (HTTP Basic: the browser's own dialog, the
@@ -546,6 +648,21 @@ fetch("vendor/world.cities.json").then(r => r.json()).then(cities => {
       icon: L.divIcon({ className: "", iconSize: [0, 0], html: `<div class="city-bg">· ${name}</div>` }) }).addTo(cityLabels);
 }).catch(() => {});
 const layer = L.layerGroup().addTo(map);
+// Top right of the map: the noise toggle and the noise in one line. Public tab, protected tabs and wall mode alike.
+const levelCtl = L.control({ position: "topright" });
+levelCtl.onAdd = () => {
+  const d = L.DomUtil.create("div", "map-ctl");
+  L.DomEvent.disableClickPropagation(d);
+  d.innerHTML = `<label><input type="checkbox" id="show-noise"> <span id="show-noise-label"></span></label><div class="muted" id="noise-line"></div>`;
+  return d;
+};
+levelCtl.addTo(map);
+$("show-noise").checked = showNoise;
+$("show-noise").addEventListener("change", (e) => {
+  showNoise = e.target.checked;
+  try { localStorage.setItem("xrc-show-noise", showNoise ? "1" : "0"); } catch { }
+  if (last.summary) drawMap(last.summary, last.bannedIps);
+});
 let target = null, targetMarker = null;
 const seen = new Set();
 let firstLoad = true, framed = false;
@@ -563,25 +680,37 @@ function arc(from, to) {
 function drawMap(summary, bannedIps) {
   layer.clearLayers();
   const fresh = [];
-  for (const p of summary.mapPoints || []) {
-    const color = COLORS[p.severity] || COLORS.Low;
-    const size = Math.min(26, 10 + Math.log2(1 + p.attempts) * 2.5);
-    if (target) L.polyline(arc([p.latitude, p.longitude], target), { color, weight: 1.5, opacity: .55, dashArray: "4 4" }).addTo(layer);
-    const isNew = !firstLoad && !seen.has(p.ip);
+  const all = summary.mapPoints || [];
+  // Dangerous and targeted always; the noise only when asked, as small grey dots with no line and no label.
+  const points = all.filter(p => showNoise || levelOf(p) !== "noise")
+    .sort((a, b) => LEVELS.indexOf(levelOf(b)) - LEVELS.indexOf(levelOf(a)));
+  const reports = new Map((summary.topAttackers || []).map(r => [r.ip, r]));
+  for (const p of points) {
+    const lv = levelOf(p), noise = lv === "noise";
+    const color = levelColor(lv);
+    const size = noise ? 6 : Math.min(26, 10 + Math.log2(1 + p.attempts) * 2.5);
+    if (target && !noise) L.polyline(arc([p.latitude, p.longitude], target), { color, weight: lv === "dangerous" ? 2 : 1.5, opacity: .6, dashArray: lv === "dangerous" ? null : "4 4" }).addTo(layer);
+    const isNew = !noise && !firstLoad && !seen.has(p.ip);
     if (isNew) fresh.push(p);
     seen.add(p.ip);
     const icon = L.divIcon({ className: "", iconSize: [size, size],
-      html: `<div class="dot${isNew ? " new" : ""}" style="width:${size}px;height:${size}px;background:${color};color:${color}"></div>` });
-    const m = L.marker([p.latitude, p.longitude], { icon }).addTo(layer).bindPopup(
-      `<b>${esc(p.ip)}</b><br>${esc(p.city)}, ${esc(p.country)}<br>${esc(types(p.attackTypes))}<br>` +
+      html: `<div class="dot${isNew ? " new" : ""}" style="width:${size}px;height:${size}px;background:${color};color:${color}${noise ? ";border-width:1px" : ""}"></div>` });
+    const why = reports.has(p.ip) ? explain(reports.get(p.ip)) : "";
+    const m = L.marker([p.latitude, p.longitude], { icon, zIndexOffset: noise ? -1000 : lv === "dangerous" ? 1000 : 0 }).addTo(layer).bindPopup(
+      `<b>${esc(p.ip)}</b> ${levelBadge(lv)}<br>${esc(p.city)}, ${esc(p.country)}<br>${esc(types(p.attackTypes))}<br>` +
+      (why ? `${why}<br>` : "") +
       `${t("attempts", p.attempts)} · ${t("severity")} ${esc(sev(p.severity))}${bannedIps.has(p.ip) ? "<br><b>" + t("bannedBy") + "</b>" : ""}`);
-    if (p.city) m.bindTooltip(`<span class="city-atk" style="color:${color}">${esc(p.city)}</span>`,
+    if (p.city && !noise) m.bindTooltip(`<span class="city-atk" style="color:${color}">${esc(p.city)}</span>`,
       { permanent: true, direction: "top", offset: [0, -size / 2], className: "city-atk-tt" });
   }
+  const byLevel = summary.byLevel || { noise: all.filter(p => levelOf(p) === "noise").length };
+  const ns = summary.noiseSummary;
+  $("show-noise-label").textContent = t("showNoise", byLevel.noise ?? 0);
+  $("noise-line").textContent = ns && ns.addresses ? t("noiseLine", ns.addresses, ns.firewallBlocks) : "";
   if (fresh.length) map.flyTo([fresh[0].latitude, fresh[0].longitude], Math.max(map.getZoom(), 3), { duration: 1.2 });
   // The first time there is something to show: the server and its attackers in one view, not the whole world.
-  if (!framed && (summary.mapPoints || []).length) {
-    const corners = summary.mapPoints.map(p => [p.latitude, p.longitude]);
+  if (!framed && points.length) {
+    const corners = points.map(p => [p.latitude, p.longitude]);
     if (target) corners.push(target);
     map.fitBounds(corners, { padding: [40, 40], maxZoom: 5 });
     framed = true;
@@ -589,17 +718,32 @@ function drawMap(summary, bannedIps) {
   firstLoad = false;
 }
 
+// Level chips with their counts (every address of the period), then the rows: dangerous, targeted, noise.
 function drawTable(summary, bannedIps) {
-  const rows = (summary.topAttackers || []).map(r => `<tr>
+  const list = summary.topAttackers || [];
+  const counts = summary.byLevel || Object.fromEntries(LEVELS.map(l => [l, list.filter(r => levelOf(r) === l).length]));
+  const total = LEVELS.reduce((n, l) => n + (Number(counts[l]) || 0), 0);
+  const chip = (key, label, n, color, hint) => `<button class="chip${tableLevel === key ? " on" : ""}" data-level="${key}"${hint ? ` title="${esc(hint)}"` : ""}>` +
+    `${color ? `<i style="background:${color}"></i>` : ""}${esc(label)} (${Number(n) || 0})</button>`;
+  $("chips").innerHTML = chip("all", t("chipAll"), total) +
+    LEVELS.map(l => chip(l, t("lvl_" + l), counts[l], levelColor(l), t("lvlHint_" + l))).join("");
+  $("chips").querySelectorAll(".chip").forEach(b => b.onclick = () => { tableLevel = b.dataset.level; drawTable(last.summary, last.bannedIps); });
+  const rows = list
+    .map((r, i) => [r, i])
+    .filter(([r]) => tableLevel === "all" || levelOf(r) === tableLevel)
+    .sort(([a, i], [b, j]) => (LEVELS.indexOf(levelOf(a)) - LEVELS.indexOf(levelOf(b))) || (i - j))
+    .map(([r]) => `<tr>
+      <td>${levelBadge(levelOf(r))}</td>
       <td><span class="sev sev-${esc(r.severity)}">${esc(sev(r.severity))}</span></td>
       <td>${esc(r.ip)}</td>
       <td>${esc(r.location?.city || "")}${r.location?.country ? ", " + esc(r.location.country) : ""}</td>
+      <td class="why">${explain(r)}</td>
       <td>${esc(types(r.attackTypes))}</td>
       <td class="num">${r.attempts}</td>
       <td class="num">${r.firewallBlocks}</td>
       <td>${bannedIps.has(r.ip) ? t("yes") : ""}</td>
       <td>${time(r.lastSeen)}</td></tr>`);
-  $("rows").innerHTML = rows.length ? rows.join("") : `<tr><td colspan="8" class="muted">${t("noAttacks")}</td></tr>`;
+  $("rows").innerHTML = rows.length ? rows.join("") : `<tr><td colspan="10" class="muted">${t("noAttacks")}</td></tr>`;
 }
 
 function drawStats(summary) {
@@ -638,7 +782,11 @@ function drawStats(summary) {
   $("alert").innerHTML = parts.join("<br><br>");
   $("alert").classList.toggle("on", parts.length > 0);
   // Sulla Mappa, invece di un banner, una targhetta sulla card interessata; il riepilogo esteso è nella scheda «Stato server».
-  statFlag("flag-host", "card-host", c2 || inside.length > 0, t("flagCompromised"));
+  // COMPROMESSO only for a dangerous address that is inside (activity on the host) or that the host calls (C2), with what
+  // got through. An administrator's own session is not an attacker: it never lights it.
+  const hits = new Set((summary.topAttackers || []).filter(r => levelOf(r) === "dangerous").flatMap(r => (r.explanation || []).map(e => e.code)));
+  const what = [hits.has("c2") ? t("what_c2") : "", hits.has("host-activity") ? t("what_host") : ""].filter(Boolean);
+  statFlag("flag-host", "card-host", what.length > 0, t("flagCompromisedWhat", what.join(", ")));
   statFlag("flag-login", "card-attempts", s.length > 0, t("flagLogin"));
   statFlag("flag-ai", "card-waf", !!liar, t("flagAi"));
 }
@@ -883,7 +1031,7 @@ $("advice").addEventListener("click", async (e) => {
 async function refresh() {
   try {
     const hours = $("hours").value;
-    const [summary, banned] = await Promise.all([api(`summary?hours=${hours}&top=50`), api("banned").catch(() => ({ banned: [] }))]);
+    const [summary, banned] = await Promise.all([api(`summary?hours=${hours}&top=100`), api("banned").catch(() => ({ banned: [] }))]);
     const bannedIps = new Set((banned.banned || []).map(b => b.ip));
     last.summary = summary; last.bannedIps = bannedIps;
     drawStats(summary); drawMap(summary, bannedIps); drawTable(summary, bannedIps);
