@@ -735,6 +735,38 @@ process list too, put it in a file (`X-API-Key: <the propose key>`, one header p
 `"--header-file", "/path/to/headers.txt"` instead of `--header`. For the lab, the address is the Dev Tunnel's
 `https://<id>-8091.<region>.devtunnels.ms/mcp` and the key is `LAB_PROPOSE_KEY`.
 
+**Where Claude Desktop finds `/mcp`.** `mcp-remote` runs on your computer, so the nginx in front of the toolkit must
+let **your computer's address** in (the office's public address, or the VPN's network), not only XRCopilotLab's. With
+the block of [Where it answers](#3-where-it-answers) the address is `https://<server>/intrusion-mcp/mcp`. When the
+domain's HTTPS site already proxies everything to the monitoring page (`https://127.0.0.1:8471`), add `/mcp` to that
+site, before its `location /`: the page's own site answers 404 on `/mcp` on purpose.
+
+```nginx
+location = /mcp {
+    proxy_pass http://127.0.0.1:8470;     # the toolkit itself checks the X-API-Key
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+}
+```
+
+Only `/mcp`: do not add a `location /api/` that skips the page's site, or the SOC advice and the host status would
+lose their user and password and their GET-only rule. The site's `allow` lines still apply.
+
+Do not add the toolkit from Claude's **Settings › Connectors**: those connectors call from Anthropic's servers (user
+agent `Claude-User`), cannot send `X-API-Key`, and are refused by the address list (403). What the nginx log says:
+
+| Answer on `/mcp` | Meaning |
+|---|---|
+| timeout on `:8470` | Normal: the toolkit listens on 127.0.0.1 only, use the `https://` address without the port |
+| 404 | The domain's site has no `/mcp` and sends it to the monitoring page: add the block above |
+| 403 | Your computer's address is not in the site's `allow` lines (or the call comes from a cloud connector) |
+| 401 | It reaches the toolkit: the key is missing or wrong |
+
 **3. Restart Claude Desktop** and ask, for example, *"What should we fix on the server first? Propose the fixes you
 can."* Claude calls `intrusion_posture` and `intrusion_fix_catalog`, then `intrusion_propose_fix`, and tells you the
 command to run on the server. Nothing has changed until a person runs `sudo xrc-remediate approve <id>` there.
