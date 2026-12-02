@@ -43,6 +43,8 @@
 #                   on (default) or off, with --with crowdsec: whether CrowdSec's firewall bouncer, once switched on by
 #                   an approved fix (xrc-remediate approve, crowdsec-enable-bouncer), also blocks the community blocklist
 #   Each is kept by later runs that do not give it.
+# Alerts on the phone (Telegram) for a new dangerous address, a COMPROMISED server or a new incident: off until
+# sudo xrc-alerts telegram (asks the bot's token, hidden, and finds the chat); xrc-alerts test, status, off.
 # Every run records, as root, when it ran and the files it wrote (/var/lib/xrcopilotlab-toolkit: maintenance.log,
 # managed.tsv): the toolkit does not report its own units, nor Falco's alerts on its own accounts and sudoers rule, as an
 # intruder's.
@@ -258,6 +260,11 @@ fi
 crowdsec_whitelist "$APP_DIR/XrCopilotLab.Intrusion.Mcp.Server" || true
 
 [[ $DASHBOARD -eq 1 ]] && dashboard_setup
+
+# The alerts on the phone: the command is always there (it is small); they stay off until sudo xrc-alerts telegram.
+# alerts.env, if there is one, is the customer's: kept, only its mode and owner put right.
+install -m 0755 "$HERE/xrc-alerts" /usr/local/sbin/xrc-alerts
+if [[ -f "$ETC_DIR/alerts.env" ]]; then chgrp "$USER_NAME" "$ETC_DIR/alerts.env" && chmod 0640 "$ETC_DIR/alerts.env"; echo "alerts: $ETC_DIR/alerts.env kept"; fi
 
 install -m 0644 "$HERE/$SERVICE.service" "$UNIT"
 managed_record "$UNIT"

@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# xrc-alerts: the toolkit's alerts on the phone (Telegram), installed by install.sh. A message for each new dangerous
+# address, when the server turns COMPROMISED, and for each new incident; at most 10 an hour.
+#
+#   xrc-alerts telegram        set up Telegram: asks the bot's token (hidden: create the bot with @BotFather), asks you
+#                              to write to the bot, finds your chat, saves, restarts the service, sends a test
+#   xrc-alerts test            send a test message now
+#   xrc-alerts language it|en  the language of the messages (default it)
+#   xrc-alerts page <url>      the monitoring page's address, added to each message (https://…), or "none"
+#   xrc-alerts status          on or off, the chat, the language (never the token)
+#   xrc-alerts off             no more alerts (the Telegram settings are removed)
+#
+# The token is never shown, never put on a command line (curl reads it from a private file) and is kept in
+# /etc/xrcopilotlab-intrusion-mcp/alerts.env, readable by root and the toolkit's service only. Run as root.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8
+
+if [[ $EUID -ne 0 ]]; then exec sudo -- "$0" "$@"; fi
+
+ETC_DIR=/etc/xrcopilotlab-intrusion-mcp
+ENV_FILE=$ETC_DIR/alerts.env
+SERVICE=xrcopilotlab-intrusion-mcp
+USER_NAME=xrcopilot-intrusion
+BIN=/opt/xrcopilotlab-intrusion-mcp/XrCopilotLab.Intrusion.Mcp.Server
+API=https://api.telegram.org
+TOKEN_RE='^[0-9]{5,}:[A-Za-z0-9_-]{30,}$'
+PAGE_RE='^https?://[A-Za-z0-9.:/_~%+-]+$'
+WAIT_SECONDS=120
+
+die() { echo "xrc-alerts: $*" >&2; exit 1; }
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+TMP=""
+cleanup() { [[ -n "$TMP" ]] && rm -rf "$TMP"; return 0; }
+trap cleanup EXIT
+
+# tg <token> <method> [query]: the Bot API, with the token in a curl config file only root can read (never in ps).
+# Prints the answer; fails on an HTTP error or a timeout.
+tg() {
+  local token="$1" method="$2" query="${3:-}" max=20
+  [[ "$method" == getUpdates ]] && max=40
+  [[ -n "$TMP" ]] || TMP="$(umask 077 && mktemp -d)"
+  ( umask 077 && printf 'url = "%s/bot%s/%s%s"\n' "$API" "$token" "$method" "${query:+?$query}" > "$TMP/curl.conf" )
+  curl --fail --silent --show-error --proto '=https' --connect-timeout 10 --max-time "$max" -K "$TMP/curl.conf"
+}
+
+# set_lines <prefix> [line...]: replaces the lines of alerts.env that start with the prefix, atomically, keeping the
+# others; root and the service's group only (0640).
+set_lines() {
+  local prefix="$1" tmp; shift
+  install -d -m 0750 -g "$USER_NAME" "$ETC_DIR"
+  tmp="$(umask 077 && mktemp "$ETC_DIR/.alerts.XXXXXX")"
+  {
+    printf '# Written by xrc-alerts: the alerts of the toolkit (Telegram). Readable by root and the service only.\n'
+    if [[ -f "$ENV_FILE" ]]; then grep -v -e '^# Written by xrc-alerts' -e "^$prefix" "$ENV_FILE" || true; fi
+    [[ $# -eq 0 ]] || printf '%s\n' "$@"
+  } > "$tmp"
+  chown "root:$USER_NAME" "$tmp" && chmod 0640 "$tmp"
+  mv -f "$tmp" "$ENV_FILE"
+}
+
+restart_service() {
+  if systemctl is-active --quiet "$SERVICE"; then
+    systemctl restart "$SERVICE" && echo "Servizio $SERVICE riavviato."
+  else
+    echo "Il servizio $SERVICE non è attivo: le impostazioni valgono dal prossimo avvio."
+  fi
+}
+
+cmd_telegram() {
+  local token me since answer found chat name deadline
+  [[ -x "$BIN" ]] || die "$BIN non trovato: installa prima il toolkit (install.sh)"
+  echo "1. Su Telegram apri @BotFather, scrivi /newbot e segui le istruzioni: alla fine ti dà il token del bot."
+  read -rsp "2. Incolla qui il token (non viene mostrato): " token; echo
+  token="$(printf '%s' "$token" | tr -d '[:space:]')"
+  [[ "$token" =~ $TOKEN_RE ]] || die "non sembra il token di un bot (numeri, due punti, almeno 30 caratteri): nulla è stato salvato"
+  me="$(tg "$token" getMe)" || die "Telegram non accetta questo token (o non è raggiungibile): nulla è stato salvato"
+  name="$(printf '%s' "$me" | grep -o '"username":"[A-Za-z0-9_]*"' | head -n 1 | cut -d'"' -f4)"
+  echo "Bot trovato: @${name:-?}"
+
+  since="$(date +%s)"
+  echo "3. Ora apri il bot su Telegram (https://t.me/${name:-<il tuo bot>}) e mandagli un messaggio qualsiasi (anche solo «ciao»)."
+  echo "   Aspetto fino a $WAIT_SECONDS secondi..."
+  deadline=$(( since + WAIT_SECONDS ))
+  found=""
+  while [[ $(date +%s) -lt $deadline ]]; do
+    if answer="$(tg "$token" getUpdates 'timeout=25&allowed_updates=%5B%22message%22%5D')"; then
+      if found="$(printf '%s' "$answer" | "$BIN" alerts chat-id --since "$since")"; then break; fi
+      # Older messages still waiting make Telegram answer at once: not too often.
+      sleep 2
+    else
+      echo "   (Telegram non risponde, o il bot ha un webhook: riprovo)" >&2
+      sleep 5
+    fi
+  done
+  [[ -n "$found" ]] || die "nessun messaggio arrivato al bot in $WAIT_SECONDS secondi: rilancia sudo xrc-alerts telegram"
+  chat="${found%%$'\t'*}"; name="${found#*$'\t'}"
+  [[ "$chat" =~ ^-?[0-9]+$ ]] || die "risposta di Telegram inattesa: nulla è stato salvato"
+  read -rp "Messaggio ricevuto da «$name». Sei tu? [s/N] " answer
+  [[ "$answer" =~ ^[sS]$ ]] || die "nulla è stato salvato: rilancia e scrivi tu al bot"
+
+  set_lines 'Alerts__Telegram__' "Alerts__Telegram__BotToken=$token" "Alerts__Telegram__ChatId=$chat"
+  unset token
+  echo "Salvato in $ENV_FILE (leggibile solo da root e dal servizio)."
+  restart_service
+  "$BIN" alerts test --env-file "$ENV_FILE" || die "il messaggio di prova non è partito: sudo xrc-alerts test"
+}
+
+cmd_status() {
+  local chat lang page
+  if [[ ! -f "$ENV_FILE" ]] || ! grep -q '^Alerts__Telegram__BotToken=.' "$ENV_FILE"; then echo "Avvisi: spenti (sudo xrc-alerts telegram)"; return 0; fi
+  chat="$(sed -n 's/^Alerts__Telegram__ChatId=//p' "$ENV_FILE" | tail -n 1)"
+  lang="$(sed -n 's/^Alerts__Language=//p' "$ENV_FILE" | tail -n 1)"
+  page="$(sed -n 's/^Alerts__PageUrl=//p' "$ENV_FILE" | tail -n 1)"
+  echo "Avvisi: Telegram, chat $chat, lingua ${lang:-it}${page:+, pagina $page}"
+}
+
+case "${1:-}" in
+  telegram) [[ $# -eq 1 ]] || usage; cmd_telegram ;;
+  test)     [[ $# -eq 1 ]] || usage; [[ -f "$ENV_FILE" ]] || die "avvisi non configurati: sudo xrc-alerts telegram"
+            exec "$BIN" alerts test --env-file "$ENV_FILE" ;;
+  language) [[ $# -eq 2 && ( "$2" == it || "$2" == en ) ]] || usage
+            set_lines 'Alerts__Language=' "Alerts__Language=$2"; restart_service ;;
+  page)     [[ $# -eq 2 ]] || usage
+            if [[ "$2" == none ]]; then set_lines 'Alerts__PageUrl='
+            else [[ "$2" =~ $PAGE_RE ]] || die "l'indirizzo della pagina deve essere http(s)://…"; set_lines 'Alerts__PageUrl=' "Alerts__PageUrl=$2"
+            fi
+            restart_service ;;
+  status)   [[ $# -eq 1 ]] || usage; cmd_status ;;
+  off)      [[ $# -eq 1 ]] || usage
+            if [[ -f "$ENV_FILE" ]]; then set_lines 'Alerts__Telegram__'; fi
+            echo "Avvisi spenti."; restart_service ;;
+  *) usage ;;
+esac

@@ -16,6 +16,7 @@ using XrCopilotLab.Intrusion.Mcp.Core.Simulation;
 using XrCopilotLab.Intrusion.Mcp.Core.Sources;
 using XrCopilotLab.Intrusion.Mcp.Server;
 using XrCopilotLab.Intrusion.Mcp.Server.Advice;
+using XrCopilotLab.Intrusion.Mcp.Server.Alerts;
 using XrCopilotLab.Intrusion.Mcp.Server.Agent;
 using XrCopilotLab.Intrusion.Mcp.Server.Audit;
 using XrCopilotLab.Intrusion.Mcp.Server.Authentication;
@@ -35,6 +36,8 @@ if (args is ["remediate", ..]) return RemediateCommand.Run(args[1..], Console.Ou
 if (args is ["egress", ..]) return EgressCommand.Run(args[1..], Console.Out);
 // CrowdSec's whitelist of the trusted sources: written by install.sh (... crowdsec whitelist).
 if (args is ["crowdsec", ..]) return CrowdsecCommand.Run(args[1..], Console.Out, Console.Error);
+// One test message with the alerts' configuration (sudo xrc-alerts test): the service exposes nothing to send one.
+if (args is ["alerts", ..]) return AlertsCommand.Run(args[1..], Console.Out);
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -170,6 +173,23 @@ if (!server.IsCollector)
             now => guard.Posture(now, queries.Resolve(now, GuardQueries.DefaultPostureHours, null, null)).Findings,
             sp.GetRequiredService<ILogger<FixQueries>>());
     });
+    // Alerts on the phone (Telegram) when something dangerous appears: off until xrc-alerts telegram configures them.
+    // Their own HttpClient, not the factory's: its logging handlers write the request URL, and Telegram's has the token
+    // in it. For the same reason they stay off when Application Insights traces outgoing calls.
+    var alerts = builder.Configuration.GetSection(AlertOptions.SectionName).Get<AlertOptions>() ?? new AlertOptions();
+    if (alerts.Enabled && !string.IsNullOrWhiteSpace(builder.Configuration["APPLICATIONINSIGHTS_CONNECTION_STRING"]))
+    {
+        Console.Error.WriteLine("warning: Alerts are off: Application Insights would record the Telegram URL, which holds the bot's token.");
+        alerts.Telegram = new TelegramOptions();
+    }
+    builder.Services.AddSingleton(alerts);
+    builder.Services.AddSingleton<IAlertSender>(_ =>
+    {
+        var client = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) });
+        TelegramAlertSender.Configure(client);
+        return new TelegramAlertSender(client, alerts);
+    });
+    builder.Services.AddHostedService(AlertService.Create);
 }
 builder.Services.AddScoped<IntrusionTools>();
 
