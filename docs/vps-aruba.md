@@ -320,6 +320,7 @@ la VPN, la protezione e la pagina di monitoraggio.
 | Aggiornamenti di sicurezza di Ubuntu | Automatici (Ubuntu li installa da solo); ogni tanto `sudo apt full-upgrade` e un riavvio | Ogni mese |
 | Aggiornare il pacchetto | Scaricate la nuova versione e rilanciate `sudo ./install.sh --with ...` come al passo 4: tiene chiave, password, utenti VPN, chiave propose, correzioni già decise | A ogni nuova versione |
 | Correzioni proposte | `sudo xrc-remediate status` (passo 12), oppure la scheda protetta della pagina di monitoraggio | Quando arriva una proposta |
+| Avvisi | `sudo xrc-alerts status` / `test` (passo 15) | Dopo un aggiornamento |
 | Chi è collegato | `xrc-vpn list`, oppure la pagina di monitoraggio | Quando volete |
 | Un telefono perso, una persona che se ne va | `xrc-vpn revoke <nome>`: l'effetto è immediato | Subito |
 | Salvare la configurazione | `sudo tar -czf vpn-backup.tgz /etc/xrcopilotlab-vpn /etc/wireguard`, conservato in un posto sicuro (contiene la chiave del VPS) | Dopo ogni modifica agli utenti |
@@ -379,6 +380,49 @@ Poi il DNS `10.88.0.1` sui FRITZ!Box e sui telefoni, l'approvazione del blocco c
 dipendenti: è tutto in [Il filtro dei siti malevoli](guida-vpn.md#il-filtro-dei-siti-malevoli-facoltativo). Il VPS deve
 poter raggiungere Quad9 sulla porta 853 (TLS): se `xrc-egress status` dice che «quad9.net non risolve», controllate che il provider non la blocchi.
 
+## 14. CrowdSec che blocca davvero (facoltativo)
+
+CrowdSec riconosce attacchi che fail2ban non vede (per esempio chi prova le password SSH una volta ogni qualche minuto,
+per ore), ma da solo non blocca niente. L'installazione mette anche il suo **bouncer** (il pezzo che blocca nel
+firewall), **spento**. Gli indirizzi di `TRUSTED_SOURCES` (passo 4), la rete della VPN e il server stesso sono in una
+lista bianca: CrowdSec non decide mai contro di loro. Le semplici scansioni non vengono mai bloccate.
+
+Quando la pagina segnala «CrowdSec riconosce gli attacchi ma non ne blocca nessuno», un agente può proporre la
+correzione `crowdsec-enable-bouncer` (passo 12). Per accenderlo:
+
+```bash
+sudo xrc-remediate status
+sudo xrc-remediate approve <id>      # resta in prova 10 minuti
+# da una NUOVA sessione SSH (non quella aperta) e aprendo la pagina di monitoraggio, poi:
+sudo xrc-remediate confirm <id>
+sudo xrc-crowdsec status             # acceso, regole nel firewall, quanti indirizzi blocca
+```
+
+Per non usare la lista della community di CrowdSec (solo le decisioni di questo server), installate con
+`CROWDSEC_BOUNCER_COMMUNITY=off`. Un indirizzo bloccato per errore: `sudo cscli decisions delete --ip <indirizzo>`.
+Per spegnerlo: `sudo xrc-remediate undo <id>`. Un aggiornamento del pacchetto non lo spegne.
+
+## 15. Avvisi sul telefono (Telegram, facoltativo)
+
+Un messaggio Telegram quando compare un indirizzo **pericoloso**, quando il server risulta **compromesso** o per un
+**incidente** nuovo (al massimo 10 l'ora).
+
+1. Su Telegram aprite **@BotFather**, scrivete `/newbot` e seguite le istruzioni: alla fine vi dà il **token** del bot.
+   Non scrivetelo in chat, email o note: va solo sul VPS.
+2. Sul VPS:
+
+   ```bash
+   sudo xrc-alerts telegram     # chiede il token (non si vede mentre lo incollate), poi vi chiede di scrivere al bot
+   ```
+
+   Aprite il bot su Telegram e mandategli un messaggio qualsiasi: il comando trova la vostra chat, vi chiede se il nome
+   è il vostro, salva, riavvia il servizio e manda un **messaggio di prova**.
+3. Facoltativo: `sudo xrc-alerts page https://10.88.0.1:8471` aggiunge il link della pagina a ogni messaggio;
+   `sudo xrc-alerts language en` li manda in inglese.
+
+`sudo xrc-alerts test` manda un'altra prova, `sudo xrc-alerts status` dice se sono accesi, `sudo xrc-alerts off` li
+spegne. Il VPS deve poter raggiungere `api.telegram.org` (HTTPS in uscita).
+
 ## Quando qualcosa non va
 
 | Problema | Cosa controllare |
@@ -388,4 +432,6 @@ poter raggiungere Quad9 sulla porta 853 (TLS): se `xrc-egress status` dice che �
 | La pagina https://10.88.0.1:8471 non si apre | La regola UFW sulla porta 8471 (passo 3); `DASHBOARD_ALLOW` con le reti delle sedi (passo 4) |
 | Claude Desktop non raggiunge il server | Nel log di nginx: 404 su `/mcp` = manca la `location = /mcp` nel sito del dominio (passo 12); 403 = l'indirizzo del computer non è tra gli `allow`; 401 = arriva al toolkit, la chiave è sbagliata |
 | Non riesco più a entrare in SSH | Dalla console web del pannello Aruba entrate e controllate `/etc/ssh/sshd_config.d/10-sicurezza.conf` e `sudo ufw status` |
+| Nessun avviso su Telegram | `sudo xrc-alerts status` e `sudo xrc-alerts test`; `journalctl -u xrcopilotlab-intrusion-mcp -g Alerts` (un errore si registra una volta, senza token) |
+| Il bouncer di CrowdSec non si accende | `sudo xrc-crowdsec status` e `journalctl -u xrcopilotlab-crowdsec-bouncer-apply -u crowdsec-firewall-bouncer`; il motivo del rifiuto è in `sudo xrc-remediate show <id>` |
 | Falco non parte | Il kernel del VPS non ha BTF (`ls /sys/kernel/btf/vmlinux`): rilanciate l'installazione senza `falco`, o scegliete il piano O2A4 |

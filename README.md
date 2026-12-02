@@ -61,7 +61,7 @@ flowchart LR
 - [The test console (Docker lab)](#the-test-console-docker-lab)
 - [Two ways to install: directly or in Docker](#two-ways-to-install-directly-or-in-docker)
 - [Install the toolkit on a customer's server](#install-the-toolkit-on-a-customers-server)
-  (incl. [the VPN](#the-vpn-step-by-step-the-customers-administrator) and [the monitoring page](#5-the-monitoring-page)),
+  (incl. [the VPN](#the-vpn-step-by-step-the-customers-administrator), [the monitoring page](#5-the-monitoring-page) and [alerts on the phone](#6-alerts-on-the-phone-telegram-optional)),
   or [in Docker (a VPS, a mini PC)](#install-in-docker-a-vps-a-mini-pc)
 - [The lab on a domain (stable address)](#the-lab-on-a-domain-stable-address), or else
   [a public test address for XRCopilotLab (dynamic URL)](#a-public-test-address-for-xrcopilotlab-dynamic-url)
@@ -328,7 +328,7 @@ flowchart TB
     end
     subgraph GUARDS[The guardians: block or watch]
       F2B[fail2ban<br/>bans after wrong passwords]
-      CS[CrowdSec<br/>community rules, detection]
+      CS[CrowdSec<br/>community rules, detection<br/>firewall bouncer installed off<br/>whitelist: trusted sources, VPN, loopback]
       SUR[Suricata<br/>network IDS, all ports]
       FAL[Falco<br/>what processes do inside]
       MOD[ModSecurity + OWASP CRS<br/>web firewall in nginx, reads bodies<br/>+ rules for text written for an AI]
@@ -346,6 +346,7 @@ flowchart TB
       ADV[Advice inbox<br/>approved in the SOC, shown never applied<br/>checked against the host: still open or fixed]
       FIX[Proposed fixes<br/>stored and shown, never applied here<br/>status from the executor's decisions]
       API[REST /api · MCP /mcp · monitoring page<br/>X-API-Key, roles query and propose]
+      ALR[Alerts, opt-in: xrc-alerts<br/>every minute, the last 24 hours<br/>new dangerous address · COMPROMISED · incident<br/>at most 10 an hour, plain text]
     end
     REM[Executor, opt-in: xrc-remediate<br/>root, started by a person over SSH<br/>catalogue fixes only, sandbox, no network<br/>check · apply · verify · roll back<br/>10-minute rollback timer for lockout fixes<br/>boot unit: puts back what a reboot left on trial]
   end
@@ -371,6 +372,9 @@ flowchart TB
   AUD -->|state file, no secret| PST
   PST --> ADV --> API
   REM -. approves blocking .-> EGR
+  REM -. switches the bouncer on .-> CS
+  AN & PST --> ALR
+  ALR -->|HTTPS, api.telegram.org only<br/>bot token in alerts.env, 0640| PHONE[The customer's phone<br/>Telegram]
   XRC -->|POST /api/advice<br/>after a person's yes| ADV
   MCPC -->|intrusion_propose_fix<br/>POST /api/fixes| API
   API --> FIX
@@ -389,7 +393,7 @@ In order:
 2. **The guardians** react or watch: fail2ban bans, CrowdSec spots slow attacks, **Suricata** checks all the network
    traffic against known attacks, **Falco** watches what programs do inside the server, **ModSecurity** (OWASP CRS, in
    nginx) reads every web request, POST bodies included. Each writes its own log.
-3. **The toolkit** reads those logs at every question (it keeps nothing and writes nothing):
+3. **The toolkit** reads those logs at every question (it keeps nothing of them and writes only its own state):
    - a **parser** per log turns each line into an event;
    - the **attacker's text** in it (a request path, an account name tried on SSH, a command run inside) is cleaned of
      what a person cannot see, and checked for words written for the AI that will read it (a *prompt injection*,
@@ -425,8 +429,14 @@ In order:
    sandbox with no network, checks the configuration the service really uses, and puts things back by itself if the
    person cannot get in afterwards (see [Fixes](#fixes-propose-over-mcp-decide-over-ssh)).
 
+8. **Alerts** (optional, `sudo xrc-alerts telegram`): every minute the toolkit reads the last 24 hours as the page does
+   and sends a short Telegram message when a **dangerous** address appears (once a day per address), when the server
+   turns **COMPROMISED** and for each new **incident**; at most 10 an hour, then one "… and N more". Plain text with the
+   address, its place and why, never a path or a command an attacker wrote.
+
 Nothing is installed on the server unless asked (`install.sh --with …`), nothing ever blocks traffic on the
-toolkit's initiative, and nothing on the server changes unless a person approves it there.
+toolkit's initiative (CrowdSec's bouncer is installed off and switched on only by an approved fix), and nothing on the
+server changes unless a person approves it there.
 
 ---
 
@@ -606,6 +616,7 @@ recommendation (text and an optional command) that a person follows by hand.
 | `nginx-modern-tls` | `tls-old-protocols` | lockout | `ssl_protocols TLSv1.2 TLSv1.3;` at `http` level in `/etc/nginx/nginx.conf`, `nginx -t`, reload; checked with `nginx -T` (a site that sets old protocols itself fails the check: the change goes back and that file is left to a person) / puts the copy back |
 | `egress-dns-blocking` | `egress-dns-observe-only` | lockout | `block` in `/etc/xrcopilotlab-egress/dns-mode`, then restarts `xrcopilotlab-egress-apply.service`: a site in the threat list gets the block page instead of the real site. Needs `--with egressfilter`. Confirmed by opening the test site `http://xrc-egress-test.invalid` from a device on the VPN (the block page must appear) / `observe` again |
 | `egress-ip-blocking` | `egress-ip-observe-only` | lockout | The same with `ip-mode`: traffic from the VPN to the listed networks is rejected. Confirmed with `curl -m 5 http://192.0.2.1` (a test address always in the list: it must fail at once) / `observe` again |
+| `crowdsec-enable-bouncer` | `crowdsec-no-bouncer` | lockout | `on` in `/etc/xrcopilotlab-crowdsec/bouncer-mode`, then restarts `xrcopilotlab-crowdsec-bouncer-apply.service` (`xrc-crowdsec apply`, root, outside the sandbox): it enables and starts `crowdsec-firewall-bouncer` and writes `state.json` with what it found (service active, rules in the firewall, addresses blocked), which the check reads. **Before** it starts: the bouncer package and the toolkit's `.local` configuration are there, the bouncer is off, CrowdSec runs, and the whitelist holds every `TRUSTED_SOURCES` entry. Blocks only `ban` decisions on `INPUT`, never scans (`scenarios_not_containing` = the scan scenarios the toolkit calls noise); the community blocklist too unless `CROWDSEC_BOUNCER_COMMUNITY=off`. Confirmed from a **new** SSH session and the monitoring page / `off` again (the bouncer stops and takes its rules away); an address blocked by mistake: `sudo cscli decisions delete --ip <address>` |
 | `waf-enable-blocking` | `waf-detection-only` | lockout | `SecRuleEngine On` instead of `DetectionOnly` in `/etc/modsecurity/xrcopilotlab/main.conf`, `nginx -t`, reload. **Before** it starts, `nginx -T` must show that nginx loads that file and that every block proxying to the toolkit's API (`127.0.0.1:8470`, `localhost:8470`, `[::1]:8470`, or an `upstream` pointing at one of them) has `modsecurity off;` (the monitoring page's site has it); otherwise it refuses and says how to add it / `DetectionOnly` again |
 
 Left out on purpose: anything on UFW or iptables, Docker, user accounts and their SSH keys, and anything that installs
@@ -784,7 +795,7 @@ write. Each one guards a different door; together they tell the whole story.
 | **sshd** (OpenSSH) | The remote-login door of the server | `/var/log/auth.log` | Wrong passwords, accounts tried, and **who actually got in** |
 | **UFW** | The firewall: closes every port that is not needed | `/var/log/ufw.log` | Knocks on closed doors: port scans, searches for industrial protocols (Modbus, S7…) |
 | **nginx** | The web server | `/var/log/nginx/access.log` | What a web attacker asked for: `.env`, WordPress, SQL injection, Log4Shell… |
-| **CrowdSec** | A community "neighbourhood watch": shared rules that spot attacks fail2ban misses, such as a very slow brute force | `/var/log/crowdsec.log` | Its alerts and decisions |
+| **CrowdSec** | A community "neighbourhood watch": shared rules that spot attacks fail2ban misses, such as a very slow brute force. Its firewall bouncer is installed **off**: switched on only by the approved fix `crowdsec-enable-bouncer`, it then drops the addresses CrowdSec bans for a real attack (never a scan, never a trusted source) | `/var/log/crowdsec.log` | Its alerts and decisions; the bouncer's mode and state (`/etc/xrcopilotlab-crowdsec/bouncer-mode`, `/var/lib/xrcopilotlab-crowdsec/state.json`) |
 | **Suricata** | A network "metal detector": checks **all** traffic, on every port, against tens of thousands of known attack signatures (free ET Open rules) | `/var/log/suricata/eve.json` | Exploits against any service, addresses on public blacklists, industrial protocol commands, and above all **the server itself calling a malware controller**: proof that an intrusion went further than a login |
 | **Falco** | A CCTV camera **inside** the server: watches what programs do, through the kernel (eBPF) | `/var/log/falco/events.json` | What an intruder did **after** getting in: read `/etc/shadow` or private keys, added an SSH key or an account, started a crypto miner, cleared the logs, a shell started by the web server. Tied to the address that got in |
 | **ModSecurity + OWASP CRS** | A web application firewall **inside** nginx: reads the **whole** request, POST bodies included, against the OWASP Core Rule Set | `/var/log/modsecurity/audit.json` | Web attacks the access log cannot show, because they hide in the request body: SQL injection, XSS, command injection, path traversal, with the CRS rule and an anomaly score; and, with the toolkit's own rules, text written to take over an AI (a chatbot's message, a form a model will summarise). In detection only: it never blocks |
@@ -1185,7 +1196,7 @@ sudo ./install.sh --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,
 | Package | What `--with` does (and does again, the same way, on every run) |
 |---|---|
 | `fail2ban` | Installs it from the distribution, with the `sshd` jail on |
-| `crowdsec` | Installs it from CrowdSec's own repository (the distribution's is years old), **detection only**: no bouncer, it blocks nothing; makes its log readable by the group `adm` |
+| `crowdsec` | Installs it from CrowdSec's own repository (the distribution's is years old), **detection only**; makes its log readable by the group `adm`. Also installs its firewall bouncer (`crowdsec-firewall-bouncer-iptables`) **off**, with the toolkit's settings in `crowdsec-firewall-bouncer.yaml.local` (`INPUT` only, bans only, no scan scenario, community blocklist unless `CROWDSEC_BOUNCER_COMMUNITY=off`), the command **`xrc-crowdsec`** (`status`) and `xrcopilotlab-crowdsec-bouncer-apply.service`. It is switched on only by `xrc-remediate approve` of `crowdsec-enable-bouncer` (needs `remediation`); a reinstall never switches an approved bouncer off. CrowdSec's whitelist (`/etc/crowdsec/parsers/s02-enrich/xrcopilotlab-trusted.yaml`) holds `TRUSTED_SOURCES`, the VPN's networks and loopback, and is rewritten by every `install.sh` run |
 | `suricata` | Installs Suricata 8 from the OISF repository (Ubuntu's 7.0 is out of support) as an **IDS**: it watches, it never drops traffic. Downloads the ET Open rules and updates them every night (timer `xrcopilotlab-suricata-update`); listens on the interface of the default route, or without one on the first interface with an address (`SURICATA_INTERFACE=…` to choose another); puts the server's own addresses in `HOME_NET`, without which most rules never fire on a public server; writes **only alerts** to `eve.json` (the package default logs every connection, DNS query and TLS handshake in the same file); rotates the logs every day for a week; lets the toolkit read them. The OISF repository is added by hand, with its keys checked by fingerprint: `add-apt-repository` depends on Launchpad's API, which can fail for hours |
 | `falco` | Installs Falco from its own repository with the **modern eBPF probe** (no kernel module, no compiler, nothing to rebuild at a kernel upgrade). Writes alerts as JSON to `/var/log/falco/events.json` (readable by the group `adm`, rotated daily for a week), adds to each alert the SSH client address, the `sudo` user and the process tree (so the toolkit can tie it to the attacker), and adds three rules Falco has not got for a plain server: **SSH key added**, **account created or changed**, **crypto miner started**. It watches; it never kills a process |
 | `modsecurity` | Needs nginx. Installs the ModSecurity v3 nginx module and the OWASP Core Rule Set, in **detection only** (`SecRuleEngine DetectionOnly`): it reads every request, bodies included, and writes the ones the CRS would block to `/var/log/modsecurity/audit.json` (JSON, readable by `adm`, rotated with `copytruncate`), but blocks nothing. Switched on for every site with one file in `conf.d` (a site with `modsecurity off;` stays off); the toolkit's own API and the monitoring page are excluded. `nginx -t` is run before and after: if it fails, the file is removed and nginx is left untouched. The package's own rule loader uses a directive ModSecurity v3 rejects, so the CRS files are included one by one. It also adds `/etc/modsecurity/xrcopilotlab/ai.conf`: three rules (ids 200101-200103) for text written to take over an AI in a request body or query string, see [Guarding the customer's own AI](#guarding-the-customers-own-ai) |
@@ -1394,6 +1405,30 @@ save it as `/opt/xrcopilotlab-intrusion-mcp/geo/dbip-city-lite.csv.gz` and run
 
 Tried in the Docker lab (first install and repeated runs), not yet on a customer's server. Two things to check there: that `/var/log/crowdsec.log` is
 readable by the group `adm`, and the exact line format of the server's CrowdSec version.
+
+### 6. Alerts on the phone (Telegram, optional)
+
+The page shows everything, but only to whoever opens it. For the few things that cannot wait, the toolkit sends a
+short Telegram message: a **dangerous** address (something got through: an attack answered with success, a login
+after many failed passwords or from an unexpected country, activity inside the server), the server turning
+**COMPROMISED** (the same red badge as the page), a new **incident**. One message per event, an address at most once a
+day, at most 10 messages an hour (then one "… and N more"). Plain text: the address, its place, why in plain words, the
+time and the page's link; never a path, an account or a command an attacker wrote.
+
+```bash
+# 1. on Telegram: open @BotFather, send /newbot, follow it: at the end it gives you the bot's token
+# 2. on the server (the token is asked hidden, never typed on the command line):
+sudo xrc-alerts telegram        # checks the token, asks you to write to the bot, finds your chat, saves, sends a test
+sudo xrc-alerts test            # another test message, any time
+sudo xrc-alerts language en     # messages in English (default: Italian)
+sudo xrc-alerts page https://monitor.example.com:8471   # the page's link in each message
+sudo xrc-alerts status          # on or off, chat and language (never the token)
+sudo xrc-alerts off             # no more alerts
+```
+
+The token stays in `/etc/xrcopilotlab-intrusion-mcp/alerts.env` (root and the service only); the service reaches
+`https://api.telegram.org` only, and never writes the token in its log. A Telegram outage is logged once and the
+message is tried again at the next minute; the service carries on.
 
 ---
 
@@ -1802,6 +1837,13 @@ records the key's id as its source (`mcp:propose`, `api:propose`).
 | `Remediation:DecisionsPath` | `/var/lib/xrcopilotlab-remediation/decisions.json` | The executor's decisions and outcomes. Read only by the web service: only the root executor writes it |
 | `Remediation:ExecutorPath` | `/usr/local/sbin/xrc-remediate` | Its presence is what `executorInstalled` reports |
 | `Remediation:MaxItems` | 500 | How many proposals are kept; past it the oldest go first |
+| `Alerts:Telegram:BotToken` | — | The Telegram bot's token (**secret**: never logged, never on a command line). Written by `sudo xrc-alerts telegram` in `/etc/xrcopilotlab-intrusion-mcp/alerts.env` (0640, root and the service). Without it, or without the chat, no alert is sent |
+| `Alerts:Telegram:ChatId` | — | The chat the alerts go to: found by `xrc-alerts telegram` from the message you send the bot (`getUpdates`), after you confirm the name |
+| `Alerts:Language` | `it` | `it` or `en` (`xrc-alerts language en`) |
+| `Alerts:IntervalSeconds` | 60 | How often the last 24 hours are read again (at least 15) |
+| `Alerts:MaxPerHour` | 10 | The most messages in an hour; past it, one "… and N more" at the next free slot |
+| `Alerts:PageUrl` | — | The monitoring page's address, added to each message (`xrc-alerts page https://…`) |
+| `Alerts:StatePath` | `alerts-state.json` in the service's state folder | What was already said, so a restart does not repeat it |
 | `Logs:Fail2banFiles` | `/var/log/fail2ban.log*` | fail2ban logs; `*` takes the rotated copies, `.gz` included |
 | `Logs:AuthFiles` | `/var/log/auth.log*` | sshd logs (`/var/log/secure*` on RHEL) |
 | `Logs:FirewallFiles` | `/var/log/ufw.log*` | UFW logs (`ufw logging low` or higher) |
@@ -1972,7 +2014,8 @@ Variables, given before the command (`sudo VAR=value ./install.sh …`). All opt
 |---|---|---|
 | `INTRUSION_MCP_API_KEY` | asked on the terminal | The key XRCopilotLab will send (24 characters or more). Useful for an unattended install; only its SHA-256 is stored |
 | `PUBLIC_URL` | — | The address XRCopilotLab uses, on the customer's own domain, `https://…` (e.g. `https://guardiano.cliente.it/intrusion-mcp`). Shown on the page and to the agent. Without it: a test tunnel, or none |
-| `TRUSTED_SOURCES` | — | The administrators' own addresses and networks (IPv4/IPv6, CIDR; `"203.0.113.10 10.88.0.0/24"`): never attackers or map points, shown apart as administration. `none` forgets them; kept by later runs that give none. At most a /8 (IPv4) or /32 (IPv6); a whole VPN network trusts every VPN user |
+| `TRUSTED_SOURCES` | — | The administrators' own addresses and networks (IPv4/IPv6, CIDR; `"203.0.113.10 10.88.0.0/24"`): never attackers or map points, shown apart as administration. `none` forgets them; kept by later runs that give none. At most a /8 (IPv4) or /32 (IPv6); a whole VPN network trusts every VPN user. With CrowdSec, also its whitelist: neither it nor its bouncer ever decides against them |
+| `CROWDSEC_BOUNCER_COMMUNITY` | `on` | With `--with crowdsec`: `off` keeps CrowdSec's community blocklist out of the bouncer (once switched on), which then blocks only what this server's CrowdSec decided. Kept by later runs |
 | `DASHBOARD_PORT` | `8471` | Port of the monitoring page (HTTPS). Not 80 or 443, so the customer's sites are not touched |
 | `DASHBOARD_ALLOW` | loopback and private networks | Who may open the page: addresses or networks separated by spaces (`"192.168.1.0/24 10.8.0.0/24"`) |
 | `DASHBOARD_USER` | `admin` | The user of the page's protected tabs (Da sistemare, Stato server); the Mappa tab is public |
@@ -2009,6 +2052,12 @@ is where.
 | `/etc/systemd/system/xrcopilotlab-remediation-boot.service` | With `--with remediation`: at boot, puts back the lockout fixes a reboot left on trial (`xrc-remediate rollback-overdue`), in the executor's sandbox; it can only put things back | everyone |
 | `/var/lib/xrcopilotlab-intrusion-mcp/proposals.json` | The proposed fixes, written by the toolkit's service (who proposed, what, why). **No key** | root and the service |
 | `/var/lib/xrcopilotlab-remediation/` | With `--with remediation`: `decisions.json` (every decision and outcome: who, when, what the check said), written only by the executor; `backups/` (the files a fix replaced, to put them back; root only); `lock` | root, group `xrcopilot-intrusion` reads `decisions.json` |
+| `/etc/xrcopilotlab-intrusion-mcp/alerts.env` | Written by `sudo xrc-alerts telegram`: `Alerts__Telegram__BotToken` (**secret**), `Alerts__Telegram__ChatId`, and `Alerts__Language`, `Alerts__PageUrl` when set. Kept by `install.sh` | root and the service (0640) |
+| `/var/lib/xrcopilotlab-intrusion-mcp/alerts-state.json` | What the alerts already said (addresses and when, incidents, the hourly count), so a restart does not repeat it. **No token** | root and the service |
+| `/usr/local/sbin/xrc-alerts` | Always: the command that sets up, tests and switches off the alerts | everyone |
+| `/etc/xrcopilotlab-crowdsec/` | With `--with crowdsec`: `bouncer-mode` (`off` or `on`: written `off` only when missing, `on` only by the approved fix) and `community` | everyone reads, root writes |
+| `/var/lib/xrcopilotlab-crowdsec/state.json` | What `xrc-crowdsec apply` found: mode, bouncer active, rules in the firewall, addresses blocked | everyone reads, root writes |
+| `/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml.local`, `/etc/crowdsec/parsers/s02-enrich/xrcopilotlab-trusted.yaml` | With `--with crowdsec`: the toolkit's settings of the bouncer (the package's own file keeps its API key) and the whitelist of the trusted sources | root (the `.local` file 0600) |
 | `/etc/sudoers.d/xrcopilotlab-vpn` | The group `vpn-admin` may run `xrc-vpn` (and nothing else) with its own password | root |
 
 The toolkit's own settings are in `/opt/xrcopilotlab-intrusion-mcp/appsettings.Production.json`, kept across updates;
@@ -2061,6 +2110,8 @@ Fifteen tools, the same on MCP (`/mcp`) and REST (`/api`), all read-only but `in
 | **fail2ban** | Bans for a while an address that gets the password wrong too many times | `--with fail2ban` | GPL-2 |
 | **UFW** | The firewall: closed ports stay closed. The toolkit reads it, **never** switches it on | the customer | GPL-3 |
 | **CrowdSec** | Recognises attack patterns fail2ban misses (very slow brute force, scans); detection only | `--with crowdsec` | MIT |
+| **CrowdSec firewall bouncer** + **xrc-crowdsec** | Drops the addresses CrowdSec bans for an attack; installed off, switched on only by an approved fix | `--with crowdsec` | MIT; xrc-crowdsec: PolyForm Noncommercial 1.0.0 |
+| **xrc-alerts** | Sets up the Telegram alerts (token asked hidden, chat found by itself), sends a test, switches them off | always | PolyForm Noncommercial 1.0.0 |
 | **Suricata** + ET Open rules | Checks all network traffic against known attacks; sees the server calling a malware controller | `--with suricata` | GPL-2; rules: ET Open (free) |
 | **Falco** | Watches what programs do inside the server (eBPF), after a break-in | `--with falco` | Apache-2.0 |
 | **ModSecurity** + **OWASP CRS** | Web firewall inside nginx: reads whole requests, bodies included; detection only | `--with modsecurity` | Apache-2.0 |
