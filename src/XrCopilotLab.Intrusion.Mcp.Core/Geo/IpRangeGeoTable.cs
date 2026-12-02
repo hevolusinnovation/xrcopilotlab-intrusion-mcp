@@ -9,20 +9,31 @@ namespace XrCopilotLab.Intrusion.Mcp.Core.Geo;
 /// </summary>
 public sealed class IpRangeGeoTable : IGeoLocator
 {
-    private readonly UInt128[] _starts;
-    private readonly UInt128[] _ends;
-    private readonly GeoLocation[] _locations;
+    private readonly CompactRanges<GeoLocation> _ranges;
 
     public IpRangeGeoTable(IEnumerable<(UInt128 Start, UInt128 End, GeoLocation Location)> ranges, string? attribution)
+        : this(Fill(ranges), attribution)
     {
-        var sorted = ranges.OrderBy(r => r.Start).ToArray();
-        _starts = sorted.Select(r => r.Start).ToArray();
-        _ends = sorted.Select(r => r.End).ToArray();
-        _locations = sorted.Select(r => r.Location).ToArray();
+    }
+
+    /// <summary>The table over ranges already filled (the loader adds a CSV's rows one by one, with no list in between).</summary>
+    public IpRangeGeoTable(CompactRanges<GeoLocation> ranges, string? attribution)
+    {
+        _ranges = ranges.Seal();
         Attribution = attribution;
     }
 
-    public int Count => _starts.Length;
+    private static CompactRanges<GeoLocation> Fill(IEnumerable<(UInt128 Start, UInt128 End, GeoLocation Location)> ranges)
+    {
+        var table = new CompactRanges<GeoLocation>();
+        foreach (var (s, e, l) in ranges) table.Add(s, e, l);
+        return table;
+    }
+
+    public int Count => _ranges.Count;
+
+    /// <summary>Distinct places: the file repeats the same city for thousands of ranges, stored once each.</summary>
+    public int Places => _ranges.DistinctValues;
 
     public string? Attribution { get; }
 
@@ -32,10 +43,7 @@ public sealed class IpRangeGeoTable : IGeoLocator
         var scope = IpScope.Classify(address);
         if (scope != GeoLocation.Public) return GeoLocation.Of(scope);
 
-        var n = IpScope.ToNumber(address);
-        var i = Array.BinarySearch(_starts, n);
-        if (i < 0) i = ~i - 1;
-        return i >= 0 && n <= _ends[i] ? _locations[i] : GeoLocation.Of(GeoLocation.Public);
+        return _ranges.TryFind(IpScope.ToNumber(address), out var location, out _, out _) ? location : GeoLocation.Of(GeoLocation.Public);
     }
 
     /// <summary>
@@ -57,11 +65,17 @@ public sealed class IpRangeGeoTable : IGeoLocator
         return true;
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> CountryNames = new(StringComparer.Ordinal);
+
+    /// <summary>The English name of a country code; one string per code, however many rows name it.</summary>
     public static string? CountryName(string? code)
     {
         if (string.IsNullOrWhiteSpace(code) || code.Length != 2) return null;
-        try { return new RegionInfo(code).EnglishName; }
-        catch (ArgumentException) { return null; }
+        return CountryNames.GetOrAdd(code, static c =>
+        {
+            try { return new RegionInfo(c).EnglishName; }
+            catch (ArgumentException) { return null; }
+        });
     }
 
     private static string? NullIfEmpty(string s) => s.Length == 0 ? null : s;
