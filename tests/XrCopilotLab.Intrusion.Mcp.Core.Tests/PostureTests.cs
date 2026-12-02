@@ -52,6 +52,47 @@ public class PostureTests
     }
 
     [Fact]
+    public void Crowdsec_without_bouncer_is_said_only_when_addresses_worked_on_the_server()
+    {
+        var bouncerOff = new GuardianFacts("crowdsec-bouncer", true, "0.0.31", null, "off", true, null, false, false, null);
+        var bouncerOn = bouncerOff with { Running = true, Mode = "blocking" };
+        var targeted = Quiet() with { ByLevel = new LevelCounts(0, 2, 7) };
+        var dangerousOnly = Quiet() with { ByLevel = new LevelCounts(1, 0, 0) };
+
+        var f = Assert.Single(PostureChecks.Evaluate(Facts([.. AllGood, bouncerOff]), targeted));
+        Assert.Equal(("crowdsec-no-bouncer", nameof(Severity.Low), "network"), (f.Id, f.Severity, f.Area));
+        Assert.Contains("2 address(es)", f.Evidence);
+        Assert.Contains("installed but off", f.Evidence);
+        Assert.Contains("crowdsec-enable-bouncer", f.Recommendation);
+        Assert.Null(f.Fix); // the catalogue fix does it
+        Assert.False(PostureChecks.ReadsConfiguration(f.Id)); // it stops firing when the attacks stop, too
+
+        Assert.Single(PostureChecks.Evaluate(Facts([.. AllGood, bouncerOff]), dangerousOnly));
+        // Scans only, bouncer on, or CrowdSec not running: nothing to say.
+        Assert.Empty(PostureChecks.Evaluate(Facts([.. AllGood, bouncerOff]), Quiet() with { ByLevel = new LevelCounts(0, 0, 40) }));
+        Assert.Empty(PostureChecks.Evaluate(Facts([.. AllGood, bouncerOn]), targeted));
+        var crowdsecStopped = AllGood.Select(x => x.Name == "crowdsec" ? x with { Running = false } : x).Append(bouncerOff);
+        Assert.DoesNotContain(PostureChecks.Evaluate(Facts(crowdsecStopped), targeted), x => x.Id == "crowdsec-no-bouncer");
+
+        // No bouncer package at all (installed before it was part of the toolkit): the fix is the reinstall.
+        var missing = Assert.Single(PostureChecks.Evaluate(Facts(AllGood), targeted));
+        Assert.Contains("not installed", missing.Evidence);
+        Assert.Equal("sudo ./install.sh --with crowdsec", missing.Fix);
+    }
+
+    [Fact]
+    public void A_bouncer_off_on_purpose_is_not_a_stopped_guardian_but_one_that_should_run_is()
+    {
+        var off = new GuardianFacts("crowdsec-bouncer", true, "0.0.31", null, "off", true, null, false, false, null);
+        Assert.Empty(PostureChecks.Evaluate(Facts([.. AllGood, off]), Quiet()));
+
+        var shouldRun = off with { Running = false };
+        var f = Assert.Single(PostureChecks.Evaluate(Facts([.. AllGood, shouldRun]), Quiet()));
+        Assert.Equal("guardian-stopped-crowdsec-bouncer", f.Id);
+        Assert.Equal("sudo systemctl enable --now crowdsec-firewall-bouncer", f.Fix);
+    }
+
+    [Fact]
     public void Ssh_with_passwords_grows_from_medium_to_critical_with_the_evidence()
     {
         var facts = Facts(AllGood, ssh: new SshFacts(true, "prohibit-password", 22));

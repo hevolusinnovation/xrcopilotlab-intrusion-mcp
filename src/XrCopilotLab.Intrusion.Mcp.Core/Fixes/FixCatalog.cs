@@ -65,6 +65,12 @@ public static class FixCatalog
             "Il traffico della VPN verso gli indirizzi di internet usati dai criminali (reti dirottate, centri di comando dei malware) viene fermato. Un indirizzo legittimo finito per errore nell'elenco verrebbe bloccato: si sblocca subito con `sudo xrc-egress allow <indirizzo>`.",
             "egress-ip-observe-only", "ip-mode",
             "Da un dispositivo dell'ufficio o dal telefono con la VPN apri un sito qualunque (deve funzionare), poi prova `curl -m 5 http://192.0.2.1` (indirizzo di prova sempre nella lista: deve fallire subito con «Connection refused»), poi lancia `sudo xrc-remediate confirm {id}`."),
+        new("crowdsec-enable-bouncer", "CrowdSec blocca davvero chi attacca",
+            "CrowdSec smette di limitarsi a riconoscere gli attacchi: gli indirizzi che decide di bannare (un attacco vero, come un tentativo lento di indovinare le password, mai una semplice scansione) vengono fermati dal firewall del server. Con la lista della community vengono fermati anche gli indirizzi segnalati da altri server. Gli indirizzi fidati (TRUSTED_SOURCES), la VPN e il server stesso sono in una lista bianca e non vengono mai bloccati.",
+            ["crowdsec-no-bouncer"], FixRisk.Lockout, "blindato", false,
+            ["echo on | sudo tee /etc/xrcopilotlab-crowdsec/bouncer-mode && sudo systemctl restart xrcopilotlab-crowdsec-bouncer-apply.service"],
+            "Se l'ha applicata l'esecutore: `sudo xrc-remediate undo <id>` spegne il bouncer e toglie le sue regole dal firewall. A mano: `echo off | sudo tee /etc/xrcopilotlab-crowdsec/bouncer-mode && sudo systemctl restart xrcopilotlab-crowdsec-bouncer-apply.service`. Un indirizzo bloccato per errore si libera con `sudo cscli decisions delete --ip <indirizzo>`.",
+            "Apri una NUOVA sessione SSH (non questa) e la pagina di monitoraggio da un browser, poi lancia `sudo xrc-remediate confirm {id}`: un nuovo accesso dimostra che il bouncer non ti ha chiuso fuori."),
     ];
 
     // The two egress entries differ only by the mode file they switch.

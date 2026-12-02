@@ -132,6 +132,22 @@ public static class PostureChecks
                 "A try every few minutes stays under fail2ban's findtime. Let CrowdSec act on what it sees (its firewall bouncer), or raise fail2ban's findtime for sshd to a few hours.",
                 null));
 
+        // CrowdSec recognises attacks but, without its firewall bouncer, acts on none of them. Said only when the period
+        // had addresses that really worked on this server (targeted or worse): with scans alone there is nothing to block.
+        // Not a configuration-only check: when the attacks stop it stops firing, and that does not mean it was fixed.
+        var workedOn = attacks.ByLevel is { } levels ? levels.Targeted + levels.Dangerous
+            : attacks.TopAttackers.Count(r => r.Level is ThreatLevels.Targeted or ThreatLevels.Dangerous);
+        if (Active("crowdsec") && workedOn > 0 && !(g.TryGetValue("crowdsec-bouncer", out var bouncer) && bouncer.Installed && bouncer.Mode == "blocking"))
+        {
+            var bouncerInstalled = g.TryGetValue("crowdsec-bouncer", out var b) && b.Installed;
+            findings.Add(new("crowdsec-no-bouncer", nameof(Severity.Low), "network", "CrowdSec recognises attacks but blocks none",
+                $"{workedOn} address(es) worked on this server in the last {period}; CrowdSec's firewall bouncer is " +
+                (bouncerInstalled ? "installed but off" : "not installed") + ": its decisions are not enforced.",
+                "Switch the bouncer on with the catalogue fix crowdsec-enable-bouncer (xrc-remediate): only attacks are blocked, never scans, " +
+                "and the trusted sources, the VPN and the host itself are whitelisted.",
+                bouncerInstalled ? null : "sudo ./install.sh --with crowdsec"));
+        }
+
         // ---- Exposed services: the VPN is the way to keep reaching them from outside ----
         var vpnOn = Active("wireguard") && vpn is { Up: true };
         var behindVpn = vpnOn ? " The VPN is already here: close the port to the internet and let the people who need it connect through the VPN."
@@ -223,7 +239,7 @@ public static class PostureChecks
         // ---- The guardians themselves ----
         foreach (var x in facts.Guardians.Where(x => x.Installed && x.Running == false))
         {
-            var unit = x.Name == "wireguard" ? "wg-quick@wgxrc" : x.Name;
+            var unit = x.Name switch { "wireguard" => "wg-quick@wgxrc", "crowdsec-bouncer" => "crowdsec-firewall-bouncer", _ => x.Name };
             findings.Add(new($"guardian-stopped-{x.Name}", nameof(Severity.High), "guardians", $"{x.Name} is installed but not running",
                 x.Name == "wireguard" ? "The VPN's interface is down: nobody can connect." : "Its service is not active: it sees nothing.",
                 $"Start it and check why it stopped (journalctl -u {unit}).", $"sudo systemctl enable --now {unit}"));

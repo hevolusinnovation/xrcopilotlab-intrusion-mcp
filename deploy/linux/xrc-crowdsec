@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# xrc-crowdsec: CrowdSec's firewall bouncer, installed by install.sh --with crowdsec. The bouncer is installed OFF:
+# CrowdSec only recognises attacks. It is switched on only by an approved fix (xrc-remediate approve
+# crowdsec-enable-bouncer), which writes "on" in the mode file and restarts xrcopilotlab-crowdsec-bouncer-apply.service.
+#
+#   xrc-crowdsec status   the mode, whether the bouncer runs, its firewall rules, how many addresses it blocks
+#   xrc-crowdsec apply    used by xrcopilotlab-crowdsec-bouncer-apply.service: applies the mode file (on: enable and
+#                         start the bouncer, off: stop and disable it), checks the firewall, writes state.json
+#
+# The mode is NOT changed here: only xrc-remediate does it. An address blocked by mistake: sudo cscli decisions delete --ip <address>
+# Run as root.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+umask 022
+
+if [[ $EUID -ne 0 ]]; then exec sudo -- "$0" "$@"; fi
+
+CONF_DIR=/etc/xrcopilotlab-crowdsec
+MODE_FILE=$CONF_DIR/bouncer-mode
+STATE_DIR=/var/lib/xrcopilotlab-crowdsec
+STATE_JSON=$STATE_DIR/state.json
+UNIT=crowdsec-firewall-bouncer
+
+die() { echo "xrc-crowdsec: $*" >&2; exit 1; }
+
+# The mode file holds "on" or "off"; anything else (or no file) is off: the safe state.
+read_mode() {
+  local m=""
+  [[ -f "$MODE_FILE" ]] && m="$(head -n 1 "$MODE_FILE" | tr -d '[:space:]')"
+  if [[ "$m" == on ]]; then echo on; else echo off; fi
+}
+
+# The bouncer's rules: a chain or a rule of its own in the firewall (the name has changed across versions: CROWDSEC_CHAIN,
+# match-set crowdsec-blacklists...), for IPv4.
+rules_present() { iptables -S 2>/dev/null | grep -qi crowdsec; }
+
+# Addresses in the bouncer's sets right now.
+blocked_count() {
+  local s n total=0
+  command -v ipset >/dev/null || { echo 0; return; }
+  while read -r s; do
+    [[ -n "$s" ]] || continue
+    n="$(ipset list -t "$s" 2>/dev/null | sed -n 's/^Number of entries: //p' | head -n 1)"
+    [[ "$n" =~ ^[0-9]+$ ]] && total=$(( total + n ))
+  done < <(ipset list -n 2>/dev/null | grep -i crowdsec || true)
+  echo "$total"
+}
+
+json_escape() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | cut -c1-300; }
+
+write_state() {
+  local mode="$1" active="$2" rules="$3" blocked="$4" detail="$5" tmp
+  install -d -m 0755 "$STATE_DIR"
+  tmp="$(mktemp "$STATE_DIR/.state.XXXXXX")"
+  printf '{"appliedAt":"%s","mode":"%s","active":%s,"rules":%s,"blocked":%s,"detail":"%s"}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$mode" "$active" "$rules" "$blocked" "$(json_escape "$detail")" > "$tmp"
+  chmod 0644 "$tmp" && mv -f "$tmp" "$STATE_JSON"
+}
+
+do_apply() {
+  local mode active=false rules=false detail
+  mode="$(read_mode)"
+  if [[ "$mode" == on ]]; then
+    # A restart, not a start: a configuration rewritten by install.sh takes effect at once.
+    if ! systemctl enable "$UNIT" >/dev/null 2>&1 || ! systemctl restart "$UNIT"; then
+      write_state on false false 0 "il bouncer non parte: journalctl -u $UNIT"
+      echo "bouncer: on, but $UNIT does not start (journalctl -u $UNIT)" >&2
+      return 1
+    fi
+    # The rules come once the bouncer has read its first decisions from CrowdSec's API.
+    for _ in $(seq 1 20); do
+      if systemctl is-active --quiet "$UNIT" && rules_present; then break; fi
+      sleep 1
+    done
+    systemctl is-active --quiet "$UNIT" && active=true
+    rules_present && rules=true
+    if [[ $active == true && $rules == true ]]; then detail="bouncer attivo, regole nel firewall"
+    elif [[ $active == true ]]; then detail="bouncer attivo ma nessuna regola nel firewall dopo 20 secondi"
+    else detail="il bouncer si è fermato: journalctl -u $UNIT"
+    fi
+    write_state on "$active" "$rules" "$(blocked_count)" "$detail"
+    echo "bouncer: on ($detail)"
+    [[ $active == true && $rules == true ]]
+  else
+    systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
+    systemctl is-active --quiet "$UNIT" && active=true
+    rules_present && rules=true
+    if [[ $active == false ]]; then detail="bouncer spento: CrowdSec riconosce gli attacchi e non blocca"
+    else detail="il bouncer risulta ancora attivo"
+    fi
+    write_state off "$active" "$rules" 0 "$detail"
+    echo "bouncer: off ($detail)"
+    [[ $active == false ]]
+  fi
+}
+
+cmd_status() {
+  local mode
+  mode="$(read_mode)"
+  echo "mode:    $mode (changed only by xrc-remediate: crowdsec-enable-bouncer)"
+  echo "service: $(systemctl is-active "$UNIT" 2>/dev/null || true)"
+  if rules_present; then echo "rules:   in the firewall"; else echo "rules:   none"; fi
+  echo "blocked: $(blocked_count) address(es)"
+  [[ -f "$STATE_JSON" ]] && echo "last applied: $(cat "$STATE_JSON")"
+  return 0
+}
+
+case "${1:-}" in
+  status) [[ $# -eq 1 ]] || die "usage: xrc-crowdsec status"; cmd_status ;;
+  apply)  [[ $# -eq 1 ]] || die "usage: xrc-crowdsec apply"; do_apply ;;
+  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

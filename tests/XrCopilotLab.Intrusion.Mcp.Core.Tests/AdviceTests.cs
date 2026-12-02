@@ -136,6 +136,7 @@ public class AdviceTests
     [InlineData("incident-c2", false)]
     [InlineData("slow-brute-force-unbanned", false)]
     [InlineData("waf-detection-only", false)]
+    [InlineData("crowdsec-no-bouncer", false)]
     [InlineData("made-up", false)]
     public void Only_configuration_findings_can_be_verified(string id, bool expected) =>
         Assert.Equal(expected, PostureChecks.ReadsConfiguration(id));

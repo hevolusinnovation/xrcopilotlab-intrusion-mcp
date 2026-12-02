@@ -20,6 +20,7 @@ using XrCopilotLab.Intrusion.Mcp.Server.Agent;
 using XrCopilotLab.Intrusion.Mcp.Server.Audit;
 using XrCopilotLab.Intrusion.Mcp.Server.Authentication;
 using XrCopilotLab.Intrusion.Mcp.Server.Collector;
+using XrCopilotLab.Intrusion.Mcp.Server.Crowdsec;
 using XrCopilotLab.Intrusion.Mcp.Server.Egress;
 using XrCopilotLab.Intrusion.Mcp.Server.Fixes;
 using XrCopilotLab.Intrusion.Mcp.Server.Remediation;
@@ -32,6 +33,8 @@ if (args is ["audit", ..]) return AuditCollector.Run(args[1..], Console.Out);
 if (args is ["remediate", ..]) return RemediateCommand.Run(args[1..], Console.Out);
 // The egress filter lists: this same binary builds them from the downloaded block lists (... egress build).
 if (args is ["egress", ..]) return EgressCommand.Run(args[1..], Console.Out);
+// CrowdSec's whitelist of the trusted sources: written by install.sh (... crowdsec whitelist).
+if (args is ["crowdsec", ..]) return CrowdsecCommand.Run(args[1..], Console.Out, Console.Error);
 
 var builder = WebApplication.CreateBuilder(args);
 

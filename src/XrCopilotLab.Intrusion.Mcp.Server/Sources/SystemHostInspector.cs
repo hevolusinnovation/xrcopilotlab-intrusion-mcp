@@ -28,6 +28,9 @@ public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions c
     private const string EgressDir = "/etc/xrcopilotlab-egress";
     private const string EgressState = "/var/lib/xrcopilotlab-egress";
     private const string EgressLog = "/var/log/xrcopilotlab-egress.log";
+    private const string BouncerUnit = "crowdsec-firewall-bouncer";
+    private const string BouncerMode = "/etc/xrcopilotlab-crowdsec/bouncer-mode";
+    private const string BouncerState = "/var/lib/xrcopilotlab-crowdsec/state.json";
 
     public HostFacts Inspect(DateTimeOffset now)
     {
@@ -44,11 +47,12 @@ public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions c
         var packages = Packages("openssh-server", "nginx", "ufw", "fail2ban", "crowdsec", "crowdsec-firewall-bouncer-nftables",
             "crowdsec-firewall-bouncer-iptables", "suricata", "falco", "libnginx-mod-http-modsecurity", "modsecurity-crs", "wireguard-tools");
         string? V(string p) => packages.GetValueOrDefault(p);
-        var active = ActiveUnits("ssh", "sshd", "nginx", "fail2ban", "crowdsec", "suricata", "falco-modern-bpf", "falco-kmod", "falco-bpf", "falco", "unbound", VpnUnit);
+        var active = ActiveUnits("ssh", "sshd", "nginx", "fail2ban", "crowdsec", "suricata", "falco-modern-bpf", "falco-kmod", "falco-bpf", "falco", "unbound", VpnUnit, BouncerUnit);
         bool? Running(bool installed, params string[] units) => installed ? units.Any(active.Contains) : null;
 
         var nginxOn = V("nginx") is not null;
         var bouncer = V("crowdsec-firewall-bouncer-nftables") ?? V("crowdsec-firewall-bouncer-iptables");
+        var bouncerOn = bouncer is not null && active.Contains(BouncerUnit);
         var ufwEnabled = Lines("/etc/ufw/ufw.conf").Any(l => l.Trim().Equals("ENABLED=yes", StringComparison.OrdinalIgnoreCase));
 
         var guardians = new List<GuardianFacts>
@@ -58,8 +62,10 @@ public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions c
             Ufw(V("ufw"), ufwEnabled, now),
             Guardian("fail2ban", V("fail2ban"), Running(V("fail2ban") is not null, "fail2ban"), "blocking",
                 File.Exists("/etc/fail2ban/jail.d/xrcopilotlab.conf"), logs.Fail2banFiles),
-            Guardian("crowdsec", V("crowdsec"), Running(V("crowdsec") is not null, "crowdsec"), bouncer is null ? "detection" : "blocking", false, logs.CrowdsecFiles,
-                note: bouncer is null ? "no bouncer: its decisions are not enforced" : $"firewall bouncer {bouncer}"),
+            Guardian("crowdsec", V("crowdsec"), Running(V("crowdsec") is not null, "crowdsec"), bouncerOn ? "blocking" : "detection", File.Exists(BouncerMode),
+                logs.CrowdsecFiles, note: bouncer is null ? "no bouncer: its decisions are not enforced"
+                    : bouncerOn ? $"firewall bouncer {bouncer} on" : $"firewall bouncer {bouncer} installed, off: its decisions are not enforced"),
+            Bouncer(bouncer, active.Contains(BouncerUnit)),
             Guardian("suricata", V("suricata"), Running(V("suricata") is not null, "suricata"), "detection", File.Exists("/etc/suricata/.xrcopilotlab-managed"),
                 logs.SuricataFiles, rules: Modified("/var/lib/suricata/rules/suricata.rules")),
             Guardian("falco", V("falco"), Running(V("falco") is not null, "falco-modern-bpf", "falco-kmod", "falco-bpf", "falco"), "detection",
@@ -117,6 +123,33 @@ public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions c
         if (!File.Exists(modeFile)) return new GuardianFacts(name, false, null, null, null, false, EgressLog, exists, readable, updated);
         var mode = Lines(modeFile).Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) == "block" ? "blocking" : "detection";
         return new GuardianFacts(name, true, null, running, mode, true, EgressLog, exists, readable, updated, Modified(listFile));
+    }
+
+    // CrowdSec's firewall bouncer: installed off by the toolkit, switched on only by an approved fix (the mode file says
+    // which). Off on purpose is not "stopped": Running is null then, so no "guardian stopped" finding. Its log is not read.
+    private static GuardianFacts Bouncer(string? version, bool active)
+    {
+        if (version is null) return new GuardianFacts("crowdsec-bouncer", false, null, null, null, false, null, false, false, null);
+        var managed = File.Exists(BouncerMode);
+        var wanted = Lines(BouncerMode).Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) == "on";
+        var blocked = BouncerBlocked();
+        var note = active
+            ? (wanted ? "switched on by an approved fix" : "running, though the toolkit's mode file says off") + (blocked is { } n ? $"; {n} address(es) blocked at the last check" : "")
+            : wanted ? "the approved fix says on, but the bouncer is not running" : "installed off: the catalogue fix crowdsec-enable-bouncer switches it on";
+        return new GuardianFacts("crowdsec-bouncer", true, version, wanted || active ? active : null, active ? "blocking" : "off", managed, null, false, false, null,
+            Modified(BouncerState), note);
+    }
+
+    // How many addresses the bouncer held when the apply unit last looked (state.json, written by root, 0644).
+    private static long? BouncerBlocked()
+    {
+        try
+        {
+            if (!File.Exists(BouncerState)) return null;
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(BouncerState));
+            return doc.RootElement.TryGetProperty("blocked", out var b) && b.TryGetInt64(out var n) ? n : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
     }
 
     private static bool NginxMentions(string text)

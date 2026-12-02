@@ -311,8 +311,9 @@ public class ActionTests
         SshHost();
         _h.Files[NginxConf] = "http {\n}\n";
         _h.Files[RootDropIn] = "PermitRootLogin no\n";
-        // The egress actions are the exception, covered in EgressActionTests: with no copy they still put "observe" back.
-        foreach (var action in RemediationActions.All.Values.Where(a => !a.Id.StartsWith("egress-", StringComparison.Ordinal)))
+        // The egress actions and the CrowdSec bouncer are the exception, covered in EgressActionTests and
+        // CrowdsecBouncerActionTests: with no copy they still put the safe mode (observe, off) back.
+        foreach (var action in RemediationActions.All.Values.Where(a => !a.Id.StartsWith("egress-", StringComparison.Ordinal) && a.Id != "crowdsec-enable-bouncer"))
         {
             var r = action.Rollback(_h, Backup);
             Assert.True(r.Ok, action.Id);
@@ -840,11 +841,11 @@ public class ActionTests
     // ---- registry ----
 
     [Fact]
-    public void All_has_seven_actions_matching_catalogue()
+    public void All_has_eight_actions_matching_catalogue()
     {
         var executable = FixCatalog.All.Where(a => !a.ManualOnly).Select(a => a.Id).Order(StringComparer.Ordinal).ToList();
 
-        Assert.Equal(7, RemediationActions.All.Count);
+        Assert.Equal(8, RemediationActions.All.Count);
         Assert.Equal(executable, RemediationActions.All.Keys.Order(StringComparer.Ordinal).ToList());
         Assert.All(RemediationActions.All, kv => Assert.Equal(kv.Key, kv.Value.Id));
         Assert.False(RemediationActions.All.ContainsKey("install-fail2ban"));

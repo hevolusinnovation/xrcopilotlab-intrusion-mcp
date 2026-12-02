@@ -11,9 +11,10 @@ public class FixCatalogTests
     [Fact]
     public void Every_action_fixes_a_known_check()
     {
-        // waf-detection-only fires on what the web firewall would have blocked, so no public list holds it.
+        // waf-detection-only fires on what the web firewall would have blocked, crowdsec-no-bouncer on the attacks of the
+        // period, so no public list holds them.
         var known = PostureChecks.ConfigurationCheckIds
-            .Concat(HardeningChecks.VerifiableIds).Concat(AuditChecks.VerifiableIds).Append("waf-detection-only").ToHashSet();
+            .Concat(HardeningChecks.VerifiableIds).Concat(AuditChecks.VerifiableIds).Append("waf-detection-only").Append("crowdsec-no-bouncer").ToHashSet();
         foreach (var a in FixCatalog.All)
         {
             Assert.NotEmpty(a.Fixes);
@@ -24,7 +25,7 @@ public class FixCatalogTests
     [Fact]
     public void Ids_are_unique_and_kebab_case()
     {
-        Assert.Equal(8, FixCatalog.All.Count);
+        Assert.Equal(9, FixCatalog.All.Count);
         Assert.Equal(FixCatalog.All.Count, FixCatalog.All.Select(a => a.Id).Distinct().Count());
         foreach (var a in FixCatalog.All) Assert.Matches(new Regex("^[a-z0-9]+(-[a-z0-9]+)*$"), a.Id);
     }
@@ -74,6 +75,12 @@ public class FixCatalogTests
             if (a.Risk != FixRisk.Lockout) { Assert.Null(a.ConfirmInstruction); continue; }
             Assert.Contains("sudo xrc-remediate confirm fix-0123456789ab", a.ConfirmFor("fix-0123456789ab"));
             if (a.Id.StartsWith("ssh-", StringComparison.Ordinal)) Assert.Contains("NUOVA sessione SSH", a.ConfirmInstruction);
+            else if (a.Id == "crowdsec-enable-bouncer")
+            {
+                // The bouncer can drop the administrator's own address: both ways in are tried before confirming.
+                Assert.Contains("NUOVA sessione SSH", a.ConfirmInstruction);
+                Assert.Contains("pagina di monitoraggio", a.ConfirmInstruction);
+            }
             else if (a.Id == "egress-dns-blocking") { Assert.Contains("xrc-egress-test.invalid", a.ConfirmInstruction); Assert.DoesNotContain("SSH", a.ConfirmInstruction); }
             else if (a.Id == "egress-ip-blocking")
             {

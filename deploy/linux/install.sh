@@ -36,7 +36,12 @@
 #   TRUSTED_SOURCES the addresses and networks the administrators work from, separated by spaces or commas: IPv4/IPv6
 #                   addresses or CIDR networks (TRUSTED_SOURCES="203.0.113.10 10.88.0.0/24 192.168.10.0/24"). Never
 #                   attackers, never on the map: their activity is shown apart as administration. TRUSTED_SOURCES=none
-#                   forgets them.
+#                   forgets them. With CrowdSec installed they are also its whitelist
+#                   (/etc/crowdsec/parsers/s02-enrich/xrcopilotlab-trusted.yaml, with the VPN's networks and loopback):
+#                   neither CrowdSec nor its bouncer ever decides against them.
+#   CROWDSEC_BOUNCER_COMMUNITY
+#                   on (default) or off, with --with crowdsec: whether CrowdSec's firewall bouncer, once switched on by
+#                   an approved fix (xrc-remediate approve, crowdsec-enable-bouncer), also blocks the community blocklist
 #   Each is kept by later runs that do not give it.
 # Every run records, as root, when it ran and the files it wrote (/var/lib/xrcopilotlab-toolkit: maintenance.log,
 # managed.tsv): the toolkit does not report its own units, nor Falco's alerts on its own accounts and sudoers rule, as an
@@ -248,6 +253,9 @@ if [[ -n "${TRUSTED_SOURCES:-}" ]]; then
   if [[ ${#TRUSTED_LINES[@]} -eq 0 ]]; then echo "trusted sources: none"; else echo "trusted sources: ${TRUSTED_LINES[*]#*=}"; fi
 fi
 [[ -f "$ETC_DIR/site.env" ]] && echo "site settings: $ETC_DIR/site.env"
+# CrowdSec's whitelist follows the trusted sources just written (and the VPN's networks): rewritten on every run where
+# CrowdSec is installed, by the program just installed, with the service's own checks.
+crowdsec_whitelist "$APP_DIR/XrCopilotLab.Intrusion.Mcp.Server" || true
 
 [[ $DASHBOARD -eq 1 ]] && dashboard_setup
 
