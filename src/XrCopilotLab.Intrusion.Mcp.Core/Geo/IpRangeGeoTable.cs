@@ -66,7 +66,7 @@ public sealed class IpRangeGeoTable : IGeoLocator
 
     private static string? NullIfEmpty(string s) => s.Length == 0 ? null : s;
 
-    private static List<string> SplitCsv(string line)
+    internal static List<string> SplitCsv(string line)
     {
         var fields = new List<string>(8);
         var sb = new System.Text.StringBuilder();

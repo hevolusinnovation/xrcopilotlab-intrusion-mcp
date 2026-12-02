@@ -55,6 +55,12 @@
 #   TELEGRAM_CHAT_ID    the chat the alerts go to (a number; sudo xrc-alerts telegram finds it the first time)
 #   ALERTS_LANGUAGE     it (default) or en
 #   ALERTS_PAGE_URL     the monitoring page's address, added to each message (https://…), or none
+# Investigations of an address (intrusion_investigate, the page's «Indaga»): passive public sources only, asked only for
+# the address being investigated. Written to /etc/xrcopilotlab-intrusion-mcp/site.env (0640), kept by later runs:
+#   INVESTIGATION_CROWDSEC_CTI_KEY, INVESTIGATION_ABUSEIPDB_KEY, INVESTIGATION_GREYNOISE_KEY
+#                       the free keys of the reputation services (each receives the address); none removes one
+#   INVESTIGATION_RDAP  on (default) or off: the internet registry (who owns the network, where abuse goes)
+#   INVESTIGATION_REVERSE_DNS on (default) or off: the address's name
 # Every run records, as root, when it ran and the files it wrote (/var/lib/xrcopilotlab-toolkit: maintenance.log,
 # managed.tsv): the toolkit does not report its own units, nor Falco's alerts on its own accounts and sudoers rule, as an
 # intruder's.
@@ -96,7 +102,7 @@ OLD_VERSION="$(cat "$APP_DIR/VERSION" 2>/dev/null || true)"
 
 # --env-file: KEY=value lines, read as data (never run as a script), only the toolkit's own settings. A variable already
 # in the environment wins. Errors name the line, never its value (it may be a key or a token).
-ENV_KEYS_RE='^(INTRUSION_MCP_(API_KEY|API_KEY_HASH|PROPOSE_KEY)|PUBLIC_URL|SITE_(TITLE|LOGO)|TRUSTED_SOURCES|CROWDSEC_BOUNCER_COMMUNITY|DASHBOARD_(USER|PASSWORD|ALLOW|PORT)|VPN_[A-Z0-9_]+|SURICATA_INTERFACE|EGRESS_[A-Z0-9_]+|TELEGRAM_(BOT_TOKEN|CHAT_ID)|ALERTS_(LANGUAGE|PAGE_URL))$'
+ENV_KEYS_RE='^(INTRUSION_MCP_(API_KEY|API_KEY_HASH|PROPOSE_KEY)|PUBLIC_URL|SITE_(TITLE|LOGO)|TRUSTED_SOURCES|CROWDSEC_BOUNCER_COMMUNITY|DASHBOARD_(USER|PASSWORD|ALLOW|PORT)|VPN_[A-Z0-9_]+|SURICATA_INTERFACE|EGRESS_[A-Z0-9_]+|TELEGRAM_(BOT_TOKEN|CHAT_ID)|ALERTS_(LANGUAGE|PAGE_URL)|INVESTIGATION_(CROWDSEC_CTI_KEY|ABUSEIPDB_KEY|GREYNOISE_KEY|RDAP|REVERSE_DNS))$'
 load_env_file() {
   local file="$1" line key value n=0
   [[ -f "$file" && -r "$file" ]] || { echo "--env-file: $file not found" >&2; exit 2; }
@@ -139,6 +145,14 @@ case "$(uname -m)" in x86_64) HOST_RID=linux-x64 ;; aarch64|arm64) HOST_RID=linu
 if [[ -n "$TG_TOKEN${TELEGRAM_CHAT_ID:-}${ALERTS_LANGUAGE:-}${ALERTS_PAGE_URL:-}" ]]; then
   TELEGRAM_BOT_TOKEN="$TG_TOKEN" bash "$HERE/xrc-alerts" from-env --check
 fi
+
+# The investigations' settings are checked before anything changes, too.
+for v in INVESTIGATION_CROWDSEC_CTI_KEY INVESTIGATION_ABUSEIPDB_KEY INVESTIGATION_GREYNOISE_KEY; do
+  [[ -z "${!v:-}" || "${!v}" == none || "${!v}" =~ ^[A-Za-z0-9._-]{8,200}$ ]] || { echo "$v: 8-200 letters, digits, . _ - (or none)" >&2; exit 2; }
+done
+for v in INVESTIGATION_RDAP INVESTIGATION_REVERSE_DNS; do
+  [[ -z "${!v:-}" || "${!v}" =~ ^(on|off)$ ]] || { echo "$v: on or off" >&2; exit 2; }
+done
 
 # The trusted sources are checked before anything changes: a typo must not leave the office on the map as an attacker.
 TRUSTED_LINES=()
@@ -288,6 +302,20 @@ if [[ -n "${SITE_LOGO:-}" ]]; then
   set_site_line 'Site__LogoFile=' "Site__LogoFile=$ETC_DIR/logo.$ext"
   echo "page logo: $ETC_DIR/logo.$ext"
 fi
+# The investigations (checked above). A key's value is never printed.
+for pair in CROWDSEC_CTI_KEY:CrowdsecCtiKey ABUSEIPDB_KEY:AbuseIpDbKey GREYNOISE_KEY:GreyNoiseKey; do
+  v="INVESTIGATION_${pair%%:*}"; setting="${pair#*:}"
+  [[ -n "${!v:-}" ]] || continue
+  if [[ "${!v}" == none ]]; then set_site_line "Investigation__$setting=" "Investigation__$setting="; echo "investigation: $setting removed"
+  else set_site_line "Investigation__$setting=" "Investigation__$setting=${!v}"; echo "investigation: $setting set"
+  fi
+done
+for pair in RDAP:Rdap REVERSE_DNS:ReverseDns; do
+  v="INVESTIGATION_${pair%%:*}"; setting="${pair#*:}"
+  [[ -n "${!v:-}" ]] || continue
+  set_site_line "Investigation__$setting=" "Investigation__$setting=$([[ ${!v} == on ]] && echo true || echo false)"
+  echo "investigation: $setting ${!v}"
+done
 # The trusted sources (checked above): all the old lines go, the new ones (if any) take their place.
 if [[ -n "${TRUSTED_SOURCES:-}" ]]; then
   touch "$ETC_DIR/site.env"
@@ -306,6 +334,8 @@ crowdsec_whitelist || true
 # The alerts on the phone: the command is always there (it is small); they stay off until sudo xrc-alerts telegram.
 # alerts.env, if there is one, is the customer's: kept, only its mode and owner put right.
 install -m 0755 "$HERE/xrc-alerts" /usr/local/sbin/xrc-alerts
+# The local geolocation databases (city and network owner): the command is always there; sudo xrc-geo update fetches them.
+install -m 0755 "$HERE/xrc-geo" /usr/local/sbin/xrc-geo
 if [[ -f "$ETC_DIR/alerts.env" ]]; then chgrp "$USER_NAME" "$ETC_DIR/alerts.env" && chmod 0640 "$ETC_DIR/alerts.env"; echo "alerts: $ETC_DIR/alerts.env kept"; fi
 # Given in the environment or the --env-file: written there now (checked above); the service starts below with them.
 if [[ -n "$TG_TOKEN${TELEGRAM_CHAT_ID:-}${ALERTS_LANGUAGE:-}${ALERTS_PAGE_URL:-}" ]]; then
@@ -357,6 +387,7 @@ and allow only XRCopilotLab's outbound addresses (and, for Claude Desktop throug
       proxy_buffering off;
   }
 
-Geolocation (optional): put the DB-IP "IP to City Lite" file in /opt/xrcopilotlab-intrusion-mcp/geo/dbip-city-lite.csv.gz
+Geolocation (optional): sudo xrc-geo update downloads DB-IP's "IP to City Lite" and "IP to ASN Lite" (who owns each
+network) into /opt/xrcopilotlab-intrusion-mcp/geo/ (dbip-city-lite.csv.gz, dbip-asn-lite.csv.gz); run it monthly
 (https://db-ip.com/db/lite.php, CC BY 4.0) and run: systemctl restart xrcopilotlab-intrusion-mcp
 EOF

@@ -10,6 +10,7 @@ using XrCopilotLab.Intrusion.Mcp.Core.Advice;
 using XrCopilotLab.Intrusion.Mcp.Core.Analysis;
 using XrCopilotLab.Intrusion.Mcp.Core.Collector;
 using XrCopilotLab.Intrusion.Mcp.Core.Geo;
+using XrCopilotLab.Intrusion.Mcp.Server.Investigation;
 using XrCopilotLab.Intrusion.Mcp.Core.Guard;
 using XrCopilotLab.Intrusion.Mcp.Core.Queries;
 using XrCopilotLab.Intrusion.Mcp.Core.Simulation;
@@ -191,6 +192,10 @@ if (!server.IsCollector)
     });
     builder.Services.AddHostedService(AlertService.Create);
 }
+// Investigations: the logs plus public sources (RDAP, optional reputation services), only on request, cached.
+builder.Services.AddSingleton(builder.Configuration.GetSection(InvestigationOptions.SectionName).Get<InvestigationOptions>() ?? new InvestigationOptions());
+builder.Services.AddSingleton(sp => new InvestigationService(sp.GetRequiredService<InvestigationOptions>(), InvestigationService.CreateClient(),
+    sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<InvestigationService>>()));
 builder.Services.AddScoped<IntrusionTools>();
 
 // Stateless HTTP transport: nothing is kept between calls, so the Container App scales to zero.

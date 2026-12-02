@@ -14,6 +14,12 @@ public sealed class GeoOptions
     /// returns. Empty = no geolocation in the real mode.
     /// </summary>
     public string? DbIpCityLiteCsv { get; set; }
+
+    /// <summary>
+    /// Path of the DB-IP "IP to ASN Lite" CSV (<c>dbip-asn-lite-YYYY-MM.csv[.gz]</c>, same site and licence): who owns the
+    /// network of each address (AS number, organisation, kind). Empty = no owner in the results. Local, like the cities.
+    /// </summary>
+    public string? DbIpAsnLiteCsv { get; set; }
 }
 
 /// <summary>Loads the geolocation database once, at startup. A missing or unreadable file means no geolocation, not a failure.</summary>
@@ -21,7 +27,38 @@ public static class GeoDatabaseLoader
 {
     public const string DbIpAttribution = "IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0.";
 
+    /// <summary>The places, then the networks' owners on top when that file is there too.</summary>
     public static IGeoLocator Load(GeoOptions options, ILogger logger)
+    {
+        var places = LoadPlaces(options, logger);
+        var owners = LoadOwners(options.DbIpAsnLiteCsv, logger);
+        return owners is null ? places : new OwnerAwareGeo(places, owners, DbIpAttribution);
+    }
+
+    private static AsnRangeTable? LoadOwners(string? path, ILogger logger)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        if (!File.Exists(path))
+        {
+            logger.LogWarning("ASN database {Path} not found: running without the networks' owners", path);
+            return null;
+        }
+        var rows = new List<(UInt128, UInt128, bool, int, string)>();
+        using (var reader = new StreamReader(Open(path)))
+            while (reader.ReadLine() is { } line)
+                if (AsnRangeTable.TryParseDbIpAsnRow(line, out var row)) rows.Add(row);
+        var table = new AsnRangeTable(rows);
+        logger.LogInformation("ASN database {Path}: {Rows} ranges", path, table.Count);
+        return table;
+    }
+
+    private static Stream Open(string path)
+    {
+        Stream stream = File.OpenRead(path);
+        return path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) ? new GZipStream(stream, CompressionMode.Decompress) : stream;
+    }
+
+    private static IGeoLocator LoadPlaces(GeoOptions options, ILogger logger)
     {
         var path = options.DbIpCityLiteCsv;
         if (string.IsNullOrWhiteSpace(path)) return new NoGeoLocator();
@@ -32,9 +69,7 @@ public static class GeoDatabaseLoader
         }
 
         var rows = new List<(UInt128, UInt128, GeoLocation)>();
-        Stream stream = File.OpenRead(path);
-        if (path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)) stream = new GZipStream(stream, CompressionMode.Decompress);
-        using var reader = new StreamReader(stream);
+        using var reader = new StreamReader(Open(path));
         // One GeoLocation per distinct place: the CSV repeats the same city for thousands of ranges.
         var places = new Dictionary<(string?, string?, double, double), GeoLocation>();
         while (reader.ReadLine() is { } line)

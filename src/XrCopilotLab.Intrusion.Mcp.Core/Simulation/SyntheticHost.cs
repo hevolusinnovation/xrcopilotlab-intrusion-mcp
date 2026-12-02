@@ -614,7 +614,7 @@ public sealed class SyntheticHost(SimulationOptions options)
             $"time=\"{stamp}\" level=info msg=\"Ip {ip} performed '{scenario}' ({events} events over {GoDuration(span)}) at {utc:yyyy-MM-dd HH:mm:ss.ff} +0000 UTC\""));
 
         var location = _geo.Locate(ip);
-        var asn = location.Network?.Split(' ')[0].TrimStart('A', 'S') ?? "0";
+        var asn = location.Asn?.ToString(CultureInfo.InvariantCulture) ?? "0";
         var decided = local.AddMilliseconds(5);
         w.Crowdsec.Add(decided, string.Create(CultureInfo.InvariantCulture,
             $"time=\"{Iso(decided, w.Zone, fraction: false)}\" level=info msg=\"({CrowdsecMachine}/crowdsec) {scenario} by ip {ip} ({location.CountryCode}/{asn}) : 4h ban on Ip {ip}\""));

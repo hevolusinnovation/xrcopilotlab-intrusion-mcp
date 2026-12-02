@@ -1,6 +1,13 @@
 namespace XrCopilotLab.Intrusion.Mcp.Core.Geo;
 
-/// <summary>Where an address is. <see cref="Scope"/> says whether the other fields can be known at all.</summary>
+/// <summary>
+/// Where an address is, and whose network it is in. <see cref="Scope"/> says whether the other fields can be known at all.
+/// The place is the network's, not the person's: a cloud server sits in its provider's datacenter.
+/// </summary>
+/// <param name="Network">The block of the owner's range that holds the address (CIDR), when the owner is known.</param>
+/// <param name="Asn">The autonomous system the address is announced by (the network's owner), when known.</param>
+/// <param name="AsOrganization">The owner's name as the registry has it: text from outside, shown, never followed.</param>
+/// <param name="NetworkKind">What kind of network it is (<see cref="NetworkKinds"/>): cloud, hosting, research, isp.</param>
 public sealed record GeoLocation(
     string Scope,
     string? CountryCode = null,
@@ -8,7 +15,10 @@ public sealed record GeoLocation(
     string? City = null,
     double? Latitude = null,
     double? Longitude = null,
-    string? Network = null)
+    string? Network = null,
+    int? Asn = null,
+    string? AsOrganization = null,
+    string? NetworkKind = null)
 {
     public const string Public = "public";
     public const string Private = "private";

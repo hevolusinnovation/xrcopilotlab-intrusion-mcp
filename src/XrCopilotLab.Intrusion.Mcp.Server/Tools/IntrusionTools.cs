@@ -8,6 +8,8 @@ using XrCopilotLab.Intrusion.Mcp.Core.Guard;
 using XrCopilotLab.Intrusion.Mcp.Core.Queries;
 using XrCopilotLab.Intrusion.Mcp.Server.Advice;
 using XrCopilotLab.Intrusion.Mcp.Server.Fixes;
+using XrCopilotLab.Intrusion.Mcp.Server.Investigation;
+using XrCopilotLab.Intrusion.Mcp.Core.Investigation;
 using XrCopilotLab.Intrusion.Mcp.Server.Sources;
 
 namespace XrCopilotLab.Intrusion.Mcp.Server.Tools;
@@ -18,7 +20,7 @@ namespace XrCopilotLab.Intrusion.Mcp.Server.Tools;
 /// </summary>
 [McpServerToolType]
 public sealed class IntrusionTools(QueryScope scope, IHttpContextAccessor http, TimeProvider clock, GuardQueries? guard = null, AdviceStore? advice = null,
-    FixQueries? fixes = null)
+    FixQueries? fixes = null, InvestigationService? investigations = null)
 {
     private const string HostHelp = "Only this host (see intrusion_status for the names). Null = all the hosts of this workspace together.";
 
@@ -107,6 +109,46 @@ public sealed class IntrusionTools(QueryScope scope, IHttpContextAccessor http, 
     {
         var (queries, now) = await OpenAsync(host, ct);
         return queries.IpDetail(now, queries.Resolve(now, hours, since, until), ip.Trim());
+    }
+
+    [McpServerTool(Name = "intrusion_actors", ReadOnly = true),
+     Description(
+        "The attacking addresses of a period grouped by who is behind them, as far as the logs tell: the same network owner (AS number, " +
+        "organisation, kind: cloud, hosting, research, isp) or the same /24 without an owner database, with what they did alike (paths probed, " +
+        "accounts tried, ports, CrowdSec scenarios) and sameTool=true when several ran the same scanning kit. An actor is a network's " +
+        "customer, not a person: only the owner knows who, and only an authority can ask. Worst first; minLevel default targeted." + UntrustedHelp)]
+    public async Task<ActorsResult> Actors(
+        [Description(PeriodHelp)] int? hours = null,
+        [Description("Start of the period (ISO 8601). Null = now minus hours.")] DateTimeOffset? since = null,
+        [Description("End of the period (ISO 8601). Null = now.")] DateTimeOffset? until = null,
+        [Description("Max actors. Default 20, max 50.")] int top = 20,
+        [Description(LevelHelp)] string minLevel = ThreatLevels.Targeted,
+        [Description(HostHelp)] string? host = null, CancellationToken ct = default)
+    {
+        var level = ParseLevel(minLevel);
+        var (queries, now) = await OpenAsync(host, ct);
+        return queries.Actors(now, queries.Resolve(now, hours, since, until), top, level);
+    }
+
+    [McpServerTool(Name = "intrusion_investigate", ReadOnly = true, OpenWorld = true),
+     Description(
+        "The dossier of one address, for a person who has to decide what to do: where it is and whose network it is in (AS, organisation, kind), " +
+        "its reverse DNS, the internet registry (RDAP: network, registrant, abuse e-mail), the actor it belongs to, what it did here, what " +
+        "the reputation services configured on the server know (CrowdSec CTI, AbuseIPDB, GreyNoise), a verdict (code: research-scanner, " +
+        "cloud-customer, hosting-customer, isp-subscriber...) and the next steps (report-abuse, block-address or block-network with the " +
+        "command a person runs over SSH, keep-evidence, file-complaint), an abuse report draft in English and the evidence extract with its " +
+        "SHA-256. Passive only: the address is never scanned or contacted; it is sent to RDAP and, when their keys are set, to the reputation " +
+        "services. Nothing is blocked or sent: propose the steps, a person decides." + UntrustedHelp)]
+    public async Task<InvestigationResult> Investigate(
+        [Description("The source address (IPv4 or IPv6).")] string ip,
+        [Description("Hours back from now. Default 168 (a week), max 720.")] int? hours = null,
+        [Description("False = only the logs, no registry, DNS or reputation service.")] bool outside = true,
+        [Description(HostHelp)] string? host = null, CancellationToken ct = default)
+    {
+        if (!System.Net.IPAddress.TryParse(ip.Trim(), out _)) throw new McpException($"'{ip}' is not an IPv4 or IPv6 address");
+        if (investigations is null) throw new McpException("Investigations are not available on this server.");
+        var (queries, now) = await OpenAsync(host, ct);
+        return await investigations.InvestigateAsync(queries, now, queries.Resolve(now, hours ?? 168, null, null), ip.Trim(), outside, ct);
     }
 
     [McpServerTool(Name = "intrusion_suspicious_logins", ReadOnly = true),

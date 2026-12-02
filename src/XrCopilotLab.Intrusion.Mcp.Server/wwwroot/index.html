@@ -130,6 +130,25 @@ td.why code, .leaflet-popup-content code { font: 11px ui-monospace, Menlo, monos
 .city-atk-tt::before { display: none; }
 .muted { color: var(--muted); }
 .error { color: var(--critical); font-size: 12px; }
+/* L'indagine su un indirizzo: un pannello sopra la pagina, dietro la stessa password delle schede riservate. */
+tr.clickable { cursor: pointer; } tr.clickable:hover td { background: rgba(74,163,255,.06); }
+.owner { display: block; color: var(--muted); font-size: 11px; }
+.kind { display: inline-block; font: 600 10px system-ui, sans-serif; padding: 0 6px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); margin-left: 4px; }
+.kind-cloud, .kind-hosting { border-color: var(--high); color: var(--high); } .kind-research { border-color: var(--ok); color: var(--ok); }
+.inv-wrap { position: fixed; inset: 0; background: rgba(15,20,25,.88); display: none; align-items: flex-start; justify-content: center; z-index: 1900; overflow-y: auto; padding: 24px 12px; }
+.inv-wrap.on { display: flex; }
+.inv { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; width: min(860px, 100%); display: flex; flex-direction: column; gap: 12px; }
+.inv h3 { font-size: 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.inv h3 .x { margin-left: auto; }
+.inv section { border-top: 1px solid var(--line); padding-top: 10px; }
+.inv dl { display: grid; grid-template-columns: 150px 1fr; gap: 3px 12px; font-size: 13px; }
+.inv dt { color: var(--muted); } .inv dd { word-break: break-word; }
+.inv .verdict { background: rgba(74,163,255,.08); border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 10px; }
+.inv .step { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 6px; font-size: 13px; }
+.inv .step code, .inv pre { display: block; margin-top: 5px; background: #0b0f13; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: 11px ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; }
+.inv pre { max-height: 240px; overflow: auto; }
+.rep { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11px; font-weight: 600; background: var(--line); }
+.rep-malicious { background: var(--critical); color: #fff; } .rep-suspicious { background: var(--high); color: #0f1419; } .rep-benign { background: var(--ok); color: #0f1419; }
 .login { position: fixed; inset: 0; background: rgba(15,20,25,.92); display: none; align-items: center; justify-content: center; z-index: 2000; }
 .login.on { display: flex; }
 .login form { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; width: min(420px, 92vw); display: flex; flex-direction: column; gap: 10px; }
@@ -181,13 +200,15 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
           <option value="24" selected data-i18n="h24">ultime 24 ore</option>
           <option value="168" data-i18n="h168">ultima settimana</option>
         </select>
+        <span class="chips" id="viewtog"><button class="chip on" data-tv="ips" data-i18n="tvIps">indirizzi</button><button class="chip" data-tv="actors" data-i18n="tvActors">attori</button></span>
         <span class="chips" id="chips"></span>
+        <span id="datafrom" class="muted"></span>
         <span id="updated"></span>
         <span id="attribution" class="muted" style="margin-left:auto"></span>
         <span class="error" id="error"></span>
       </div>
       <table>
-        <thead><tr><th data-i18n="thLevel">Livello</th><th data-i18n="thSeverity">Gravità</th><th data-i18n="thAddress">Indirizzo</th><th data-i18n="thCity">Città</th><th data-i18n="thWhy">Cosa è successo</th><th data-i18n="thType">Tipo di attacco</th><th class="num" data-i18n="thAttempts">Tentativi</th><th class="num" data-i18n="thBlocks">Blocchi</th><th data-i18n="thBanned">Bannato</th><th data-i18n="thLast">Ultimo evento</th></tr></thead>
+        <thead id="thead"><tr><th data-i18n="thLevel">Livello</th><th data-i18n="thSeverity">Gravità</th><th data-i18n="thAddress">Indirizzo</th><th data-i18n="thCity">Città</th><th data-i18n="thWhy">Cosa è successo</th><th data-i18n="thType">Tipo di attacco</th><th class="num" data-i18n="thAttempts">Tentativi</th><th class="num" data-i18n="thBlocks">Blocchi</th><th data-i18n="thBanned">Bannato</th><th data-i18n="thLast">Ultimo evento</th></tr></thead>
         <tbody id="rows"><tr><td colspan="10" class="muted" data-i18n="waiting">In attesa dei dati…</td></tr></tbody>
       </table>
     </div>
@@ -254,6 +275,8 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
     </div>
   </div>
 </section>
+
+<div class="inv-wrap" id="inv-wrap"><div class="inv" id="inv"></div></div>
 
 <div class="login" id="login">
   <form id="login-form">
@@ -473,6 +496,45 @@ const UI = {
     ex_flood: (e) => `${e.count} richieste oltre il limite`,
     ex_ics_commands: (e) => `comandi a un protocollo industriale (${e.count})`,
     ex_other: (e) => `${e.count} eventi`,
+    // Chi c'è dietro: proprietario della rete, attori, indagine su un indirizzo.
+    tvIps: "indirizzi", tvActors: "attori",
+    dataFrom: (d) => `dati disponibili dal ${d}: prima i log non ci sono`,
+    kind_cloud: "cloud", kind_hosting: "hosting", kind_research: "ricerca", kind_isp: "operatore",
+    kindHint_cloud: "Un server noleggiato a ore su un grande cloud: il provider sa chi è il cliente.",
+    kindHint_hosting: "Un server noleggiato presso un hosting: il provider sa chi è il cliente; alcuni tollerano gli abusi.",
+    kindHint_research: "Una rete di ricerca o un servizio che misura internet: scansiona tutti, non cerca te.",
+    kindHint_isp: "Una linea di un operatore (casa, mobile, azienda): spesso un dispositivo infetto, l'indirizzo può cambiare.",
+    thActor: "Attore", thNetworks: "Reti", thAddresses: "Indirizzi", thTraits: "Tracce in comune",
+    sameTool: "stesso strumento da più indirizzi", noActors: "Nessun attore nel periodo: indirizzi isolati di rumore.",
+    unknownOwner: "proprietario sconosciuto",
+    invOpen: "Indaga", invTitle: "Indagine su", invLoading: "Raccolgo i dati: log, registro, reputazione…",
+    invLogin: "L'indagine è nelle informazioni riservate: serve l'utente e la password della pagina.",
+    invError: (e) => `Indagine non riuscita (${e})`, invClose: "Chiudi",
+    invWho: "Chi è", invWhere: "Dove", invOwner: "Proprietario della rete", invNetwork: "Blocco di indirizzi", invRdns: "Nome (DNS inverso)",
+    invRegistry: "Registro (RDAP)", invRegistrant: "Intestatario", invAbuse: "Contatto abuse", invNetName: "Nome della rete",
+    invActor: "Con chi", invActorLine: (n, o) => `${n} ${n === 1 ? "indirizzo" : "indirizzi"} della stessa rete (${o}) nel periodo`,
+    invWhat: "Cosa ha fatto", invReputation: "Cosa ne sanno gli altri",
+    invNoReputation: "Nessun servizio di reputazione configurato (chiavi INVESTIGATION_* nel .env).",
+    invSteps: "Cosa fare", invAbuseDraft: "Bozza per l'abuse del provider (in inglese: da completare e inviare a mano)",
+    invEvidence: "Prove", invEvidenceLine: (n, m, h) => `${n} righe di ${m} eventi · SHA-256 ${h}`, invDownload: "Scarica le prove",
+    invCopy: "Copia", invNotes: "Note", invPlaceNote: "La posizione è quella della rete (spesso il datacenter), non della persona.",
+    invPeriod: (d) => `periodo: ${d}`,
+    verdict_trusted: () => "È uno degli indirizzi degli amministratori: non è un attaccante.",
+    verdict_not_public: () => "Non viene da internet: è un indirizzo della rete locale o riservato. Va cercato il dispositivo in rete.",
+    verdict_research_scanner: (o) => `Rete di ricerca o servizio che misura internet (${o}): scansiona tutti, non cerca questo server.`,
+    verdict_cloud_customer: (o) => `Server noleggiato a ore su ${o}. Chi l'ha noleggiato non si vede da qui: il provider conosce il cliente e risponde alle segnalazioni di abuso; solo un'autorità può chiedergli chi è.`,
+    verdict_hosting_customer: (o) => `Server noleggiato presso l'hosting ${o}. Il provider conosce il cliente; se la rete torna più volte, bloccarla è ragionevole.`,
+    verdict_isp_subscriber: (o) => `Linea dell'operatore ${o} (casa, mobile o azienda): quasi sempre un dispositivo infetto in una botnet, raramente la persona stessa. Solo un'autorità può chiedere all'operatore chi la usava.`,
+    verdict_unknown_owner: () => "Il proprietario della rete non è noto (manca il database dei proprietari, o la rete non è annunciata).",
+    confidence: (c) => ({ low: "certezza bassa", medium: "certezza media", high: "certezza alta" })[c] || c,
+    step_nothing: "Niente da fare: è stato respinto come tanti altri.",
+    step_report_abuse: (to) => `Segnala all'abuse del proprietario della rete (${to}) con la bozza e le prove: il provider può fermare il suo cliente.`,
+    step_block_address: "Blocca questo indirizzo (serve il bouncer di CrowdSec acceso). Il blocco scade da solo; si toglie con xrc-crowdsec unblock.",
+    step_block_network: "Blocca l'intera rete dell'hosting per una settimana: l'attacco arriva da più indirizzi della stessa rete (serve il bouncer di CrowdSec acceso).",
+    step_keep_evidence: "Conserva le prove: scarica l'estratto (con il suo SHA-256) e tieni i log originali del periodo, senza modificarli.",
+    step_file_complaint: "Qualcosa è passato: denuncia alla Polizia Postale (commissariatodips.it) con le prove. Se l'azienda è soggetta a NIS2, valuta la preallerta a CSIRT Italia (csirt.gov.it) entro 24 ore.",
+    step_enable_reputation: "Facoltativo: inserisci nel .env la chiave gratuita di CrowdSec CTI, AbuseIPDB o GreyNoise per sapere se altri hanno visto questo indirizzo.",
+    stepCmd: "Da lanciare sul server via SSH (la pagina non lo esegue):",
   },
   en: {
     simulated: "simulated data", sAttempts: "attempts", sAddresses: "addresses", sBanned: "banned now",
@@ -576,6 +638,44 @@ const UI = {
     ex_flood: (e) => `${e.count} requests over the limit`,
     ex_ics_commands: (e) => `commands to an industrial protocol (${e.count})`,
     ex_other: (e) => `${e.count} events`,
+    tvIps: "addresses", tvActors: "actors",
+    dataFrom: (d) => `data available from ${d}: no logs before that`,
+    kind_cloud: "cloud", kind_hosting: "hosting", kind_research: "research", kind_isp: "provider",
+    kindHint_cloud: "A server rented by the hour on a big cloud: the provider knows its customer.",
+    kindHint_hosting: "A server rented at a hosting provider: it knows its customer; some tolerate abuse.",
+    kindHint_research: "A research network or an internet-measurement service: it scans everyone, it is not after you.",
+    kindHint_isp: "A line of an access provider (home, mobile, business): often an infected device; the address may change.",
+    thActor: "Actor", thNetworks: "Networks", thAddresses: "Addresses", thTraits: "Shared traits",
+    sameTool: "same tool from several addresses", noActors: "No actor in the period: only isolated noise.",
+    unknownOwner: "unknown owner",
+    invOpen: "Investigate", invTitle: "Investigation of", invLoading: "Gathering the data: logs, registry, reputation…",
+    invLogin: "The investigation is among the protected information: the page's user and password are needed.",
+    invError: (e) => `Investigation failed (${e})`, invClose: "Close",
+    invWho: "Who", invWhere: "Where", invOwner: "Network owner", invNetwork: "Address block", invRdns: "Name (reverse DNS)",
+    invRegistry: "Registry (RDAP)", invRegistrant: "Registrant", invAbuse: "Abuse contact", invNetName: "Network name",
+    invActor: "With whom", invActorLine: (n, o) => `${n} ${n === 1 ? "address" : "addresses"} of the same network (${o}) in the period`,
+    invWhat: "What it did", invReputation: "What others know",
+    invNoReputation: "No reputation service configured (INVESTIGATION_* keys in the .env).",
+    invSteps: "What to do", invAbuseDraft: "Draft for the provider's abuse desk (complete it and send it yourself)",
+    invEvidence: "Evidence", invEvidenceLine: (n, m, h) => `${n} lines of ${m} events · SHA-256 ${h}`, invDownload: "Download the evidence",
+    invCopy: "Copy", invNotes: "Notes", invPlaceNote: "The place is the network's (often the datacenter), not the person's.",
+    invPeriod: (d) => `period: ${d}`,
+    verdict_trusted: () => "One of the administrators' own addresses: not an attacker.",
+    verdict_not_public: () => "It does not come from the internet: a local or reserved address. Look for the device on the network.",
+    verdict_research_scanner: (o) => `A research network or internet-measurement service (${o}): it scans everyone, it is not after this server.`,
+    verdict_cloud_customer: (o) => `A server rented by the hour on ${o}. Whoever rented it cannot be seen from here: the provider knows its customer and acts on abuse reports; only an authority can ask it who it is.`,
+    verdict_hosting_customer: (o) => `A server rented at the hosting provider ${o}. The provider knows its customer; if the network keeps coming back, blocking it is reasonable.`,
+    verdict_isp_subscriber: (o) => `A line of the access provider ${o} (home, mobile or business): almost always an infected device in a botnet, rarely the person themselves. Only an authority can ask the provider who used it.`,
+    verdict_unknown_owner: () => "The network's owner is not known (no owner database, or the network is not announced).",
+    confidence: (c) => ({ low: "low confidence", medium: "medium confidence", high: "high confidence" })[c] || c,
+    step_nothing: "Nothing to do: refused like many others.",
+    step_report_abuse: (to) => `Report it to the network owner's abuse desk (${to}) with the draft and the evidence: the provider can stop its customer.`,
+    step_block_address: "Block this address (CrowdSec's bouncer must be on). The block expires by itself; xrc-crowdsec unblock removes it.",
+    step_block_network: "Block the hosting network for a week: the attack comes from several addresses of the same network (CrowdSec's bouncer must be on).",
+    step_keep_evidence: "Keep the evidence: download the extract (with its SHA-256) and keep the original logs of the period, unchanged.",
+    step_file_complaint: "Something got through: file a complaint with the Polizia Postale (commissariatodips.it) with the evidence. Under NIS2, evaluate the early warning to CSIRT Italia (csirt.gov.it) within 24 hours.",
+    step_enable_reputation: "Optional: put the free key of CrowdSec CTI, AbuseIPDB or GreyNoise in the .env to know whether others saw this address.",
+    stepCmd: "To run on the server over SSH (the page does not run it):",
   },
 };
 const t = (k, ...a) => { const v = pick(UI)[k] ?? UI.it[k]; return typeof v === "function" ? v(...a) : v; };
@@ -722,8 +822,54 @@ function drawMap(summary, bannedIps) {
   firstLoad = false;
 }
 
+// The network's owner under the city: organisation and kind (cloud, hosting, research, provider). The name is the
+// registry's text: escaped.
+const KINDS = ["cloud", "hosting", "research", "isp"];
+function ownerLine(loc) {
+  if (!loc || !loc.asOrganization) return "";
+  const kind = KINDS.includes(loc.networkKind) ? `<span class="kind kind-${loc.networkKind}" title="${esc(t("kindHint_" + loc.networkKind))}">${esc(t("kind_" + loc.networkKind))}</span>` : "";
+  return `<span class="owner">${esc(short(loc.asOrganization, 40))} · AS${esc(loc.asn)}${kind}</span>`;
+}
+
+// What the table shows: one row per address, or one per actor (the addresses grouped by network owner).
+let tableView = "ips";
+try { tableView = localStorage.getItem("xrc-table-view") === "actors" ? "actors" : "ips"; } catch { }
+const IP_HEAD = () => `<tr><th>${t("thLevel")}</th><th>${t("thSeverity")}</th><th>${t("thAddress")}</th><th>${t("thCity")}</th><th>${t("thWhy")}</th><th>${t("thType")}</th><th class="num">${t("thAttempts")}</th><th class="num">${t("thBlocks")}</th><th>${t("thBanned")}</th><th>${t("thLast")}</th></tr>`;
+const ACTOR_HEAD = () => `<tr><th>${t("thLevel")}</th><th>${t("thActor")}</th><th class="num">${t("thAddresses")}</th><th>${t("thNetworks")}</th><th>${t("thTraits")}</th><th>${t("thType")}</th><th class="num">${t("thAttempts")}</th><th class="num">${t("thBlocks")}</th><th>${t("thLast")}</th></tr>`;
+function drawView(summary, bannedIps) {
+  document.querySelectorAll("#viewtog .chip").forEach(b => b.classList.toggle("on", b.dataset.tv === tableView));
+  $("chips").style.display = tableView === "ips" ? "" : "none";
+  if (tableView === "actors") drawActors(summary); else drawTable(summary, bannedIps);
+  // The logs may not go back as far as the period asks (a new install, rotated logs): say so, or a week looks like a day.
+  const from = summary.dataFrom ? new Date(summary.dataFrom) : null, asked = summary.period ? new Date(summary.period.from) : null;
+  $("datafrom").textContent = from && asked && from - asked > 3600e3 ? t("dataFrom", time(summary.dataFrom)) : "";
+}
+document.querySelectorAll("#viewtog .chip").forEach(b => b.addEventListener("click", () => {
+  tableView = b.dataset.tv;
+  try { localStorage.setItem("xrc-table-view", tableView); } catch { }
+  if (last.summary) drawView(last.summary, last.bannedIps);
+}));
+
+function drawActors(summary) {
+  $("thead").innerHTML = ACTOR_HEAD();
+  const list = summary.actors || [];
+  const trait = (x) => { const i = String(x).indexOf(":"); return `<code>${esc(short(String(x).slice(i + 1), 28))}</code>`; };
+  $("rows").innerHTML = list.length ? list.map(a => `<tr class="clickable" data-ip="${esc(a.ips?.[0] || "")}">
+      <td>${levelBadge(levelOf(a))}</td>
+      <td>${a.organization ? esc(short(a.organization, 40)) : esc(a.id)}${a.asn ? ` <span class="muted">AS${esc(a.asn)}</span>` : ""}${KINDS.includes(a.networkKind) ? `<span class="kind kind-${a.networkKind}" title="${esc(t("kindHint_" + a.networkKind))}">${esc(t("kind_" + a.networkKind))}</span>` : ""}
+        <span class="owner">${esc((a.countries || []).join(", "))}${a.sameTool ? " · " + esc(t("sameTool")) : ""}</span></td>
+      <td class="num">${a.addresses}</td>
+      <td>${esc((a.networks || []).slice(0, 2).join(", "))}${(a.networks || []).length > 2 ? "…" : ""}</td>
+      <td class="why">${(a.traits || []).slice(0, 5).map(trait).join(" ")}</td>
+      <td>${esc(types(a.attackTypes))}</td>
+      <td class="num">${a.attempts}</td>
+      <td class="num">${a.firewallBlocks}</td>
+      <td>${time(a.lastSeen)}</td></tr>`).join("") : `<tr><td colspan="9" class="muted">${t("noActors")}</td></tr>`;
+}
+
 // Level chips with their counts (every address of the period), then the rows: dangerous, targeted, noise.
 function drawTable(summary, bannedIps) {
+  $("thead").innerHTML = IP_HEAD();
   const list = summary.topAttackers || [];
   const counts = summary.byLevel || Object.fromEntries(LEVELS.map(l => [l, list.filter(r => levelOf(r) === l).length]));
   const total = LEVELS.reduce((n, l) => n + (Number(counts[l]) || 0), 0);
@@ -740,11 +886,11 @@ function drawTable(summary, bannedIps) {
     .map((r, i) => [r, i])
     .filter(([r]) => tableLevel === "all" || levelOf(r) === tableLevel)
     .sort(([a, i], [b, j]) => (LEVELS.indexOf(levelOf(a)) - LEVELS.indexOf(levelOf(b))) || (i - j))
-    .map(([r]) => `<tr>
+    .map(([r]) => `<tr class="clickable" data-ip="${esc(r.ip)}" title="${esc(t("invOpen"))}">
       <td>${levelBadge(levelOf(r))}</td>
       <td><span class="sev sev-${esc(r.severity)}">${esc(sev(r.severity))}</span></td>
       <td>${esc(r.ip)}</td>
-      <td>${esc(r.location?.city || "")}${r.location?.country ? ", " + esc(r.location.country) : ""}</td>
+      <td>${esc(r.location?.city || "")}${r.location?.country ? ", " + esc(r.location.country) : ""}${ownerLine(r.location)}</td>
       <td class="why">${explain(r)}</td>
       <td>${esc(types(r.attackTypes))}</td>
       <td class="num">${r.attempts}</td>
@@ -1036,13 +1182,86 @@ $("advice").addEventListener("click", async (e) => {
   if (code) { try { await navigator.clipboard.writeText(code.textContent); const o = copy.textContent; copy.textContent = t("copied"); setTimeout(() => copy.textContent = o, 1500); } catch { } }
 });
 
+// The investigation of one address: /api/ips/{ip}/investigation, behind the page's password (the browser asks it).
+// Every text from the server that came from outside (registry, reverse DNS, reputation, the attacker's paths) is escaped.
+$("rows").addEventListener("click", (e) => {
+  const row = e.target.closest("tr.clickable");
+  if (row && row.dataset.ip) openInvestigation(row.dataset.ip);
+});
+$("inv-wrap").addEventListener("click", (e) => { if (e.target.id === "inv-wrap" || e.target.closest(".inv-close")) $("inv-wrap").classList.remove("on"); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("inv-wrap").classList.remove("on"); });
+let invToken = 0;
+async function openInvestigation(ip) {
+  const my = ++invToken;
+  $("inv").innerHTML = `<h3>${esc(t("invTitle"))} ${esc(ip)}<button class="btn ghost x inv-close">${esc(t("invClose"))}</button></h3><p class="muted">${esc(t("invLoading"))}</p>`;
+  $("inv-wrap").classList.add("on");
+  try {
+    const hours = Math.max(Number($("hours").value) || 24, 24);
+    const inv = await api(`ips/${encodeURIComponent(ip)}/investigation?hours=${hours}`);
+    if (my !== invToken) return;
+    last.inv = inv; drawInvestigation(inv);
+  } catch (e) {
+    if (my !== invToken) return;
+    $("inv").innerHTML = `<h3>${esc(t("invTitle"))} ${esc(ip)}<button class="btn ghost x inv-close">${esc(t("invClose"))}</button></h3><p class="error">${esc(e === LOGIN ? t("invLogin") : t("invError", e))}</p>`;
+  }
+}
+function drawInvestigation(inv) {
+  const loc = inv.location || {}, reg = inv.registry, rep = inv.reputation || [], actor = inv.actor, r = inv.report;
+  const owner = loc.asOrganization ? `${loc.asOrganization} (AS${loc.asn})` : t("unknownOwner");
+  const vkey = "verdict_" + String(inv.verdict?.code || "unknown_owner").replace(/-/g, "_");
+  const verdict = (vkey in UI.it) ? t(vkey, esc(owner)) : esc(inv.verdict?.summary || "");
+  const row = (k, v) => v ? `<dt>${esc(t(k))}</dt><dd>${v}</dd>` : "";
+  const kind = KINDS.includes(loc.networkKind) ? `<span class="kind kind-${loc.networkKind}">${esc(t("kind_" + loc.networkKind))}</span>` : "";
+  const steps = (inv.steps || []).map(s => {
+    const key = "step_" + String(s.id).replace(/-/g, "_");
+    const text = key in UI.it ? t(key, esc((reg?.abuseEmails || []).join(", "))) : esc(s.summary);
+    return `<div class="step">${text}${s.command ? `<span class="muted" style="display:block;margin-top:4px;font-size:11px">${esc(t("stepCmd"))}</span><code>${esc(s.command)}</code><button class="btn ghost inv-copy" data-copy="${esc(s.command)}" style="margin-top:4px;padding:2px 8px;font-size:11px">${esc(t("invCopy"))}</button>` : ""}</div>`;
+  }).join("");
+  const ev = inv.evidence || { lines: [] };
+  $("inv").innerHTML = `
+    <h3>${esc(t("invTitle"))} ${esc(inv.ip)} ${r ? levelBadge(levelOf(r)) : ""}<span class="muted" style="font-size:12px;font-weight:400">${esc(t("invPeriod", time(inv.period?.from) + " – " + time(inv.period?.to)))}</span><button class="btn ghost x inv-close">${esc(t("invClose"))}</button></h3>
+    <div class="verdict">${verdict} <span class="muted">(${esc(t("confidence", inv.verdict?.confidence))})</span></div>
+    <section><h2>${esc(t("invWho"))}</h2><dl>
+      ${row("invOwner", esc(owner) + kind)}
+      ${row("invNetwork", esc(loc.network || ""))}
+      ${row("invRdns", esc(inv.reverseDns || ""))}
+      ${row("invWhere", esc([loc.city, loc.country].filter(Boolean).join(", ")) + (loc.latitude != null ? ` <span class="muted">(${Number(loc.latitude).toFixed(3)}, ${Number(loc.longitude).toFixed(3)}) · ${esc(t("invPlaceNote"))}</span>` : ""))}
+      ${reg ? row("invNetName", esc([reg.name, reg.handle].filter(Boolean).join(" · ")) + ` <span class="muted">${esc(reg.source)}</span>`) : ""}
+      ${reg ? row("invRegistrant", esc(reg.registrant || "")) : ""}
+      ${reg ? row("invAbuse", esc((reg.abuseEmails || []).join(", "))) : ""}
+    </dl></section>
+    ${actor ? `<section><h2>${esc(t("invActor"))}</h2><p>${esc(t("invActorLine", actor.addresses, actor.organization || actor.id))}${actor.sameTool ? " · " + esc(t("sameTool")) : ""}</p>
+      <p class="muted" style="font-size:12px">${(actor.ips || []).map(esc).join(", ")}</p></section>` : ""}
+    ${r ? `<section><h2>${esc(t("invWhat"))}</h2><p>${explain(r) || ""}</p><p class="muted" style="font-size:12px">${esc(types(r.attackTypes))} · ${r.attempts} ${esc(t("thAttempts").toLowerCase())} · ${time(r.firstSeen)} – ${time(r.lastSeen)}</p></section>` : ""}
+    <section><h2>${esc(t("invReputation"))}</h2>${rep.length ? rep.map(x => `<div style="margin-top:4px"><span class="rep rep-${esc(x.verdict)}">${esc(x.provider)}: ${esc(x.verdict)}</span> ${esc(x.summary || "")} <span class="muted">${esc((x.labels || []).join(", "))}</span> <a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">↗</a></div>`).join("") : `<p class="muted">${esc(t("invNoReputation"))}</p>`}</section>
+    <section><h2>${esc(t("invSteps"))}</h2>${steps}</section>
+    ${inv.abuseReport ? `<section><h2>${esc(t("invAbuseDraft"))}</h2><p style="font-size:12px"><b>To:</b> ${esc(inv.abuseReport.to.join(", "))}<br><b>Subject:</b> ${esc(inv.abuseReport.subject)}</p><pre>${esc(inv.abuseReport.body)}</pre><button class="btn ghost inv-copy" data-copy="${esc(inv.abuseReport.body)}">${esc(t("invCopy"))}</button></section>` : ""}
+    <section><h2>${esc(t("invEvidence"))}</h2><p class="muted" style="font-size:12px">${esc(t("invEvidenceLine", ev.lines.length, ev.events, ev.sha256))}<br>${esc(ev.note || "")}</p>
+      <pre>${esc(ev.lines.slice(-30).join("\n"))}</pre><button class="btn inv-download">${esc(t("invDownload"))}</button></section>
+    ${(inv.notes || []).length ? `<section><h2>${esc(t("invNotes"))}</h2><p class="muted" style="font-size:12px">${inv.notes.map(esc).join("<br>")}</p></section>` : ""}`;
+}
+$("inv").addEventListener("click", async (e) => {
+  const copy = e.target.closest(".inv-copy");
+  if (copy) { try { await navigator.clipboard.writeText(copy.dataset.copy); const o = copy.textContent; copy.textContent = t("copied"); setTimeout(() => copy.textContent = o, 1500); } catch { } return; }
+  if (e.target.closest(".inv-download") && last.inv) {
+    const inv = last.inv, ev = inv.evidence;
+    const head = [`# ${inv.host} · ${inv.ip} · ${inv.period.from} – ${inv.period.to}`, `# taken at ${ev.takenAt} · ${ev.lines.length} lines of ${ev.events} events`,
+      `# SHA-256 of the lines below (joined by \n): ${ev.sha256}`, `# ${ev.note}`, ""];
+    const blob = new Blob([head.join("\n") + ev.lines.join("\n") + "\n"], { type: "text/plain" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `evidence-${inv.ip.replace(/[^0-9a-fA-F.]/g, "_")}-${new Date().toISOString().slice(0, 10)}.txt`;
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+});
+
 async function refresh() {
   try {
     const hours = $("hours").value;
     const [summary, banned] = await Promise.all([api(`summary?hours=${hours}&top=100`), api("banned").catch(() => ({ banned: [] }))]);
     const bannedIps = new Set((banned.banned || []).map(b => b.ip));
     last.summary = summary; last.bannedIps = bannedIps;
-    drawStats(summary); drawMap(summary, bannedIps); drawTable(summary, bannedIps);
+    drawStats(summary); drawMap(summary, bannedIps); drawView(summary, bannedIps);
     $("updated").textContent = t("updated", new Date().toLocaleTimeString(LOCALE()));
     const attr = summary.geoAttribution;
     $("attribution").textContent = /documentation addresses|RFC 5737|Simulated/i.test(attr || "")
@@ -1129,6 +1348,7 @@ document.querySelectorAll("#langtog button").forEach(b => b.addEventListener("cl
   if (last.e) drawEgress(last.e);
   if (last.admin) drawAdmin(last.admin, last.summary);
   if (last.a) drawAdvice(last.a);
+  if (last.inv && $("inv-wrap").classList.contains("on")) drawInvestigation(last.inv);
   refreshConnection();
 }));
 applyLang();
