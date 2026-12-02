@@ -594,6 +594,31 @@ actor, not two attackers. `intrusion_actors`, `/api/actors`, `actors` in the sum
 receives the address being investigated, only when someone asks for that address, never the background noise in bulk.
 A benign GreyNoise classification turns the verdict into *research scanner*.
 
+| Service | Where the free key is | What it tells |
+|---|---|---|
+| AbuseIPDB | sign up at abuseipdb.com → *Account* → *API* → *Create Key* | how many others reported the address for abuse |
+| GreyNoise | sign up at viz.greynoise.io → *Account* → *API Key* | whether it scans the whole internet (Censys...) or is after you |
+| CrowdSec CTI | app.crowdsec.net (the CrowdSec console account) → *Settings* → *CTI API Keys* | the reputation in the CrowdSec network |
+
+The free plans have a limit; the toolkit asks only when someone opens «Indaga» and keeps each answer 12 hours. The keys
+are secrets: never in a chat or a ticket. Two ways to set them on a server:
+
+```bash
+# A. With install.sh: a root-only file, then the usual install command with --env-file
+sudo install -m 600 /dev/null /root/investigation.env
+sudo nano /root/investigation.env        # INVESTIGATION_ABUSEIPDB_KEY=…, one line per key
+sudo ./install.sh --env-file /root/investigation.env --with …   # checked first, written to site.env, never printed
+
+# B. By hand, no reinstall: the same lines install.sh writes, then a restart
+sudo nano /etc/xrcopilotlab-intrusion-mcp/site.env
+#   Investigation__AbuseIpDbKey=…   Investigation__GreyNoiseKey=…   Investigation__CrowdsecCtiKey=…
+sudo systemctl restart xrcopilotlab-intrusion-mcp
+```
+
+Both are kept by later installs; `INVESTIGATION_…_KEY=none` removes one. In Docker they go in `server.env`, in the lab
+in `lab/.env`. To check: open «Indaga» on a row; «Cosa ne sanno gli altri» lists each service with `malicious`,
+`suspicious`, `benign` or `unknown` (an `error` with *HTTP 401* is a wrong key).
+
 **4. The dossier** (`intrusion_investigate`, `GET /api/ips/{ip}/investigation`, the page: click a row). Who (owner,
 kind, reverse DNS, the internet registry through RDAP: network, registrant, **abuse e-mail**), where, with whom (its
 actor), what it did here, what others know, a **verdict** (`research-scanner`, `cloud-customer`, `hosting-customer`,
@@ -2059,6 +2084,7 @@ committed (it holds the keys). Change it, then `make lab-restart`.
 | `PUBLIC_DOMAIN` | `intrusion-lab.example.com` | The lab's own **internet name**, when the lab runs on a server with a domain. Set: no Dev Tunnel; the lab's API and page are published on that name through *your* reverse proxy (see [The lab on a domain](#the-lab-on-a-domain-stable-address)). Empty (the default): the page offers a Microsoft Dev Tunnel, a temporary test address | Only when DNS, TLS proxy and firewall are already in place |
 | `PUBLIC_PAGE_PORT` | `8443` | With `PUBLIC_DOMAIN`: the public port of the monitoring page (`https://<domain>:8443/`) | If 8443 is taken on your proxy |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `ALERTS_LANGUAGE`, `ALERTS_PAGE_URL` | empty | `lab-01`'s [alerts on the phone](#6-alerts-on-the-phone-telegram-optional): a bot of your own and your chat (together). Empty: no alerts | To see the alerts of a lab attack on your phone |
+| `INVESTIGATION_CROWDSEC_CTI_KEY`, `INVESTIGATION_ABUSEIPDB_KEY`, `INVESTIGATION_GREYNOISE_KEY` | empty | `lab-01`'s reputation services for an [investigation](#who-is-behind-an-attack-investigating-an-address); the lab's attackers are documentation addresses, so they matter only for real addresses | To see a real address's reputation in the lab |
 | `MSF_RPC_PASSWORD` | `labmsf` (default, not in the file) | The password between the attack console and the Metasploit container. Both are on the lab's internal networks only | Optional; add it to `lab/.env` if you want another one |
 
 The lab's containers also get fixed settings from `lab/docker-compose.yml` (nothing to change): the attacker's
@@ -2086,6 +2112,7 @@ Read by [`deploy/docker/compose.yml`](deploy/docker/compose.yml); copy it from
 | `VPN_PORT`, `VPN_SUBNET`, `VPN_SUBNET6`, `VPN_DNS` | `51820` | The VPN's other settings, as for `install.sh` | Rarely |
 | `SURICATA_INTERFACE` | `eth0` | Where Suricata listens, if not the interface with the default route | Hosts with several interfaces |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | `123456789:AA…`, `987654321` | The [alerts on the phone](#6-alerts-on-the-phone-telegram-optional): the bot's token (**secret**) and the chat, together; `TELEGRAM_BOT_TOKEN=none` switches them off. Written to `alerts.env` in the volume `etc` at every start | To get the alerts |
+| `INVESTIGATION_CROWDSEC_CTI_KEY`, `INVESTIGATION_ABUSEIPDB_KEY`, `INVESTIGATION_GREYNOISE_KEY` | — | The reputation services of an [investigation](#who-is-behind-an-attack-investigating-an-address) (**secret**), off when empty; written to `site.env` in the volume `etc` at every start | To know whether others saw an address |
 | `ALERTS_LANGUAGE`, `ALERTS_PAGE_URL` | `en`, `https://…:8471/` | The messages' language (`it` default) and the page's link in each message (`none` removes it) | Optional |
 
 ### `install.sh`: options and variables on a customer's server
