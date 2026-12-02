@@ -193,15 +193,57 @@ public sealed class CrowdsecTests
         }
         var mode = At("printf 'off\\n' > \"$CROWDSEC_CONF/bouncer-mode\"");
         var config = At("crowdsec_bouncer_config \"$community\"");
-        var mask = At("systemctl mask \"$CROWDSEC_BOUNCER_UNIT\"");
-        var install = At("apt_install_no_start \"$CROWDSEC_BOUNCER_PKG\"");
-        var failed = At("left masked and off");
-        var unmask = At("systemctl unmask \"$CROWDSEC_BOUNCER_UNIT\"");
+        var dropin = At("cat > \"$CROWDSEC_BOUNCER_DROPIN\"");
+        var record = At("managed_record \"$CROWDSEC_BOUNCER_DROPIN\"");
+        var reload = At("systemctl daemon-reload");
+        var install = At("apt_install_offline_safe \"$CROWDSEC_BOUNCER_PKG\"");
+        var flagGone = At("rm -f \"$CROWDSEC_BOUNCER_FLAG\"");
         var disable = At("systemctl disable --now \"$CROWDSEC_BOUNCER_UNIT\"");
         var inactive = At("systemctl is-active --quiet \"$CROWDSEC_BOUNCER_UNIT\"");
-        Assert.True(mode < config && config < mask && mask < install && install < failed && failed < unmask && unmask < disable && disable < inactive,
-            "mode file and settings first, then masked, installed with no service start, off and checked inactive; a failed install returns still masked");
-        Assert.DoesNotContain("apt_install_without_systemctl", body);
+        Assert.True(mode < config && config < dropin && dropin < record && record < reload && reload < install
+                    && install < flagGone && flagGone < disable && disable < inactive,
+            "mode, settings and the drop-in (recorded, loaded) before the package; then off, consent removed, checked inactive");
+        Assert.Contains("[Unit]\nConditionPathExists=$CROWDSEC_BOUNCER_FLAG\nUNIT", body);
+        Assert.Contains("CROWDSEC_BOUNCER_DROPIN=/etc/systemd/system/$CROWDSEC_BOUNCER_UNIT.service.d/xrcopilotlab.conf", Guardians);
+        // Nothing writes policy-rc.d or masks for the bouncer any more: the drop-in is the gate.
+        Assert.DoesNotContain("/usr/sbin/policy-rc.d", Guardians);
+        Assert.DoesNotContain("systemctl mask", Guardians);
+    }
+
+    [Fact]
+    public void The_drop_in_waits_for_the_file_xrc_crowdsec_writes()
+    {
+        var conf = Regex.Match(Guardians, @"^CROWDSEC_CONF=(\S+)$", RegexOptions.Multiline).Groups[1].Value;
+        var flag = Regex.Match(Guardians, @"^CROWDSEC_BOUNCER_FLAG=\$CROWDSEC_CONF/(\S+)$", RegexOptions.Multiline).Groups[1].Value;
+        var scriptConf = Regex.Match(Script, @"^CONF_DIR=(\S+)$", RegexOptions.Multiline).Groups[1].Value;
+        var scriptFlag = Regex.Match(Script, @"^FLAG=\$CONF_DIR/(\S+)$", RegexOptions.Multiline).Groups[1].Value;
+        Assert.Equal("/etc/xrcopilotlab-crowdsec", conf);
+        Assert.Equal("bouncer-enabled", flag);
+        Assert.Equal((conf, flag), (scriptConf, scriptFlag));
+        Assert.Equal(XrCopilotLab.Intrusion.Mcp.Core.Remediation.Actions.CrowdsecBouncerAction.FlagFile, $"{conf}/{flag}");
+        // The apply unit may write it.
+        Assert.Contains("ReadWritePaths=$CROWDSEC_STATE $CROWDSEC_CONF ", Guardians);
+    }
+
+    [Fact]
+    public void Apply_gives_the_consent_only_for_on_and_takes_it_first_for_off()
+    {
+        var apply = ScriptFunction("do_apply");
+        var split = apply.IndexOf("\n  else\n", StringComparison.Ordinal);
+        var on = apply[..split];
+        var off = apply[split..];
+
+        var removed = on.IndexOf("removed=\"$(remove_trusted_decisions)\"", StringComparison.Ordinal);
+        var consent = on.IndexOf("install -m 0644 /dev/null \"$FLAG\"", StringComparison.Ordinal);
+        var enable = on.IndexOf("systemctl enable \"$UNIT\"", StringComparison.Ordinal);
+        Assert.True(removed > 0 && consent > removed && enable > consent, "consent after the trusted addresses are safe, before the start");
+        Assert.Contains("rm -f \"$FLAG\"", on[..removed]); // a failed whitelist takes it away
+
+        var gone = off.IndexOf("rm -f \"$FLAG\"", StringComparison.Ordinal);
+        var stop = off.IndexOf("systemctl disable --now \"$UNIT\"", StringComparison.Ordinal);
+        Assert.True(gone > 0 && stop > gone, "off: consent removed before the stop");
+        Assert.DoesNotContain("\"$FLAG\"", off.Replace("rm -f \"$FLAG\"", ""));
+        Assert.Contains("\"flag\":%s", Script);
     }
 
     [Fact]
@@ -213,23 +255,9 @@ public sealed class CrowdsecTests
         var refuse = swap.IndexOf("return 1", StringComparison.Ordinal);
         var firstMv = swap.IndexOf("mv \"$sc\"", StringComparison.Ordinal);
         Assert.True(guard >= 0 && refuse > guard && firstMv > refuse, "the guard comes before the swap");
-        // Its only callers take it when systemd is not running: right after a check that returns when it is, or on
-        // the "not running" branch.
+        // Its only caller takes it when systemd is not running.
         Assert.Contains("if [[ -d /run/systemd/system ]]; then apt_install \"$@\"; return; fi\n  apt_install_without_systemctl \"$@\"", Function("apt_install_offline_safe"));
-        Assert.Contains("if [[ ! -d /run/systemd/system ]]; then apt_install_without_systemctl \"$@\"; return; fi", Function("apt_install_no_start"));
-        Assert.Equal(2, Regex.Matches(Guardians, @"\bapt_install_without_systemctl ""\$@""").Count);
-
-        // On a live host: policy-rc.d (exit 101), only when there is none, removed by the subshell's traps.
-        var noStart = Function("apt_install_no_start");
-        Assert.Contains("POLICY_RC=/usr/sbin/policy-rc.d", Guardians);
-        Assert.Contains("if [[ -e \"$POLICY_RC\" ]]; then apt_install \"$@\"; return; fi", noStart);
-        var trap = noStart.IndexOf("trap 'rm -f \"$POLICY_RC\"' EXIT ERR", StringComparison.Ordinal);
-        var signals = noStart.IndexOf("trap 'rm -f \"$POLICY_RC\"; exit 130' INT TERM", StringComparison.Ordinal);
-        var write = noStart.IndexOf("> \"$POLICY_RC\"", StringComparison.Ordinal);
-        var install = noStart.IndexOf("apt_install \"$@\"\n  )", StringComparison.Ordinal);
-        Assert.True(trap > 0 && signals > trap && write > signals && install > write, "traps set before the file is written, install inside the subshell");
-        Assert.Contains("exit 101", noStart);
-        Assert.Contains("chmod 0755 \"$POLICY_RC\"", noStart);
+        Assert.Single(Regex.Matches(Guardians, @"\bapt_install_without_systemctl ""\$@"""));
     }
 
     [Fact]
@@ -277,7 +305,7 @@ public sealed class CrowdsecTests
     public void Switching_off_leaves_nothing_of_the_bouncer_in_the_firewall()
     {
         var apply = ScriptFunction("do_apply");
-        var off = apply[apply.IndexOf("else\n    systemctl disable --now", StringComparison.Ordinal)..];
+        var off = apply[apply.IndexOf("\n  else\n", StringComparison.Ordinal)..];
         Assert.Contains("rules_present; then remove_rules; fi", off);
         Assert.Contains("[[ $active == false && $rules == false ]]", off);
         var remove = ScriptFunction("remove_rules");
@@ -304,7 +332,7 @@ public sealed class CrowdsecTests
         var unit = Guardians[start..Guardians.IndexOf("\nUNIT\n", start, StringComparison.Ordinal)];
         Assert.Contains("Type=oneshot", unit);
         Assert.Contains("ExecStart=/usr/local/sbin/xrc-crowdsec apply", unit);
-        Assert.Contains("ReadWritePaths=$CROWDSEC_STATE -/etc/crowdsec -/var/lib/crowdsec ", unit);
+        Assert.Contains("ReadWritePaths=$CROWDSEC_STATE $CROWDSEC_CONF -/etc/crowdsec -/var/lib/crowdsec ", unit);
         Assert.DoesNotContain("PrivateNetwork", unit);
         Assert.DoesNotContain("[Install]", unit);
         Assert.Contains("managed_record /etc/systemd/system/xrcopilotlab-crowdsec-bouncer-apply.service", Guardians);
@@ -313,7 +341,7 @@ public sealed class CrowdsecTests
     [Fact]
     public void State_json_carries_what_the_action_verifies()
     {
-        Assert.Contains("\"mode\":\"%s\",\"active\":%s,\"rules\":%s,\"blocked\":%s", Script);
+        Assert.Contains("\"mode\":\"%s\",\"flag\":%s,\"active\":%s,\"rules\":%s,\"blocked\":%s", Script);
         Assert.Contains("chmod 0644 \"$tmp\" && mv -f \"$tmp\" \"$STATE_JSON\"", Script);
         Assert.Contains("install -d -m 0755 \"$CROWDSEC_CONF\" \"$CROWDSEC_STATE\"", Guardians);
     }

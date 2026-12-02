@@ -20,6 +20,9 @@ if [[ $EUID -ne 0 ]]; then exec sudo -- "$0" "$@"; fi
 
 CONF_DIR=/etc/xrcopilotlab-crowdsec
 MODE_FILE=$CONF_DIR/bouncer-mode
+# The consent the bouncer's unit waits for (ConditionPathExists, in the drop-in install.sh writes): only apply writes it,
+# for mode on, once the trusted addresses are safe; it goes first when the mode is off.
+FLAG=$CONF_DIR/bouncer-enabled
 STATE_DIR=/var/lib/xrcopilotlab-crowdsec
 STATE_JSON=$STATE_DIR/state.json
 UNIT=crowdsec-firewall-bouncer
@@ -89,11 +92,12 @@ remove_rules() {
 json_escape() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | cut -c1-300; }
 
 write_state() {
-  local mode="$1" active="$2" rules="$3" blocked="$4" removed="$5" detail="$6" tmp
+  local mode="$1" active="$2" rules="$3" blocked="$4" removed="$5" detail="$6" tmp flag=false
+  [[ -f "$FLAG" ]] && flag=true
   install -d -m 0755 "$STATE_DIR"
   tmp="$(mktemp "$STATE_DIR/.state.XXXXXX")"
-  printf '{"appliedAt":"%s","mode":"%s","active":%s,"rules":%s,"blocked":%s,"trustedDecisionsRemoved":%s,"detail":"%s"}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$mode" "$active" "$rules" "$blocked" "$removed" "$(json_escape "$detail")" > "$tmp"
+  printf '{"appliedAt":"%s","mode":"%s","flag":%s,"active":%s,"rules":%s,"blocked":%s,"trustedDecisionsRemoved":%s,"detail":"%s"}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$mode" "$flag" "$active" "$rules" "$blocked" "$removed" "$(json_escape "$detail")" > "$tmp"
   chmod 0644 "$tmp" && mv -f "$tmp" "$STATE_JSON"
 }
 
@@ -163,11 +167,14 @@ do_apply() {
   if [[ "$mode" == on ]]; then
     # The trusted addresses first: whitelist and allowlist up to date, decisions already taken against them gone.
     if ! ( cmd_whitelist ); then
+      rm -f "$FLAG"
       systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
       write_state on false false 0 0 "lista bianca non aggiornata: il bouncer resta spento"
       return 1
     fi
     removed="$(remove_trusted_decisions)"
+    # Now the bouncer may start (its unit waits for this file).
+    install -m 0644 /dev/null "$FLAG"
     # A restart, not a start: a configuration rewritten by install.sh takes effect at once.
     if ! systemctl enable "$UNIT" >/dev/null 2>&1 || ! systemctl restart "$UNIT"; then
       write_state on false false 0 "$removed" "il bouncer non parte: journalctl -u $UNIT"
@@ -190,6 +197,8 @@ do_apply() {
     echo "bouncer: on ($detail)"
     [[ $active == true && $rules == true ]]
   else
+    # The consent goes first: from here on nothing can start it again, not even a reboot.
+    rm -f "$FLAG"
     systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
     systemctl is-active --quiet "$UNIT" && active=true
     # Whatever the bouncer left behind goes too: off means nothing of it in the firewall.
@@ -209,6 +218,7 @@ cmd_status() {
   local mode
   mode="$(read_mode)"
   echo "mode:    $mode (changed only by xrc-remediate: crowdsec-enable-bouncer)"
+  if [[ -f "$FLAG" ]]; then echo "consent: $FLAG present (the bouncer may start)"; else echo "consent: none (the bouncer cannot start)"; fi
   echo "service: $(systemctl is-active "$UNIT" 2>/dev/null || true)"
   if rules_present; then echo "rules:   in the firewall"; else echo "rules:   none"; fi
   echo "blocked: $(blocked_count) address(es)"

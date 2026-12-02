@@ -34,8 +34,8 @@ public class CrowdsecBouncerActionTests
         _h.Files[CrowdsecWhitelist.FilePath] = CrowdsecWhitelist.Render(trusted, ["10.88.0.0/24"], out _);
     }
 
-    private static string StateJson(string mode, bool active, bool rules) =>
-        $$$"""{"appliedAt":"2026-12-02T10:00:00Z","mode":"{{{mode}}}","active":{{{(active ? "true" : "false")}}},"rules":{{{(rules ? "true" : "false")}}},"blocked":3,"detail":"x"}""";
+    private static string StateJson(string mode, bool active, bool rules, bool? flag = null) =>
+        $$$"""{"appliedAt":"2026-12-02T10:00:00Z","mode":"{{{mode}}}","flag":{{{((flag ?? mode == "on") ? "true" : "false")}}},"active":{{{(active ? "true" : "false")}}},"rules":{{{(rules ? "true" : "false")}}},"blocked":3,"detail":"x"}""";
 
     [Fact]
     public void Precheck_passes_with_package_config_whitelist_and_the_bouncer_off()
@@ -126,8 +126,9 @@ public class CrowdsecBouncerActionTests
         Assert.True(Action.Apply(_h, Backup).Ok);
         Assert.Equal("on\n", _h.Files[Mode]);
         Assert.Contains("systemctl restart " + Unit, _h.Ran);
-        // Never the bouncer itself from the sandbox: the unit outside it does that.
+        // Never the bouncer itself from the sandbox, nor its consent: the unit outside it does that.
         Assert.DoesNotContain(_h.Ran, c => c.Contains("enable", StringComparison.Ordinal));
+        Assert.DoesNotContain(_h.Events, e => e.Contains(CrowdsecBouncerAction.FlagFile, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -154,6 +155,8 @@ public class CrowdsecBouncerActionTests
         Assert.Contains("non risulta attivo", Action.Verify(_h).Detail);
         _h.Files[State] = StateJson("on", true, false);
         Assert.Contains("regole", Action.Verify(_h).Detail);
+        _h.Files[State] = StateJson("on", true, true, flag: false); // running, but nothing would start it again
+        Assert.Contains("bouncer-enabled", Action.Verify(_h).Detail);
         _h.Files[State] = StateJson("on", true, true);
         var ok = Action.Verify(_h);
         Assert.True(ok.Ok);
@@ -203,6 +206,9 @@ public class CrowdsecBouncerActionTests
         var r = Action.Rollback(_h, Backup);
         Assert.False(r.Ok);
         Assert.Contains("ancora nel firewall", r.Detail);
+
+        _h.Files[State] = StateJson("off", false, false, flag: true); // the consent left behind
+        Assert.Contains("consenso ancora presente", Action.Rollback(_h, Backup).Detail);
 
         _h.Files.Remove(State);
         Assert.False(Action.Rollback(_h, Backup).Ok);

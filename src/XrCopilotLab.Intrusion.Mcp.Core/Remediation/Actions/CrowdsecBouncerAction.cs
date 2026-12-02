@@ -15,6 +15,8 @@ public sealed class CrowdsecBouncerAction : IRemediationAction
 {
     public const string ConfDir = "/etc/xrcopilotlab-crowdsec";
     public const string ModeFile = ConfDir + "/bouncer-mode";
+    /// <summary>The consent the bouncer's unit waits for (<c>ConditionPathExists</c>): written only by the apply unit.</summary>
+    public const string FlagFile = ConfDir + "/bouncer-enabled";
     public const string StateFile = "/var/lib/xrcopilotlab-crowdsec/state.json";
     public const string ApplyUnit = "xrcopilotlab-crowdsec-bouncer-apply.service";
     public const string BouncerUnit = "crowdsec-firewall-bouncer";
@@ -77,6 +79,7 @@ public sealed class CrowdsecBouncerAction : IRemediationAction
             if (root.ValueKind != JsonValueKind.Object) return Fail($"{StateFile} non è un oggetto JSON");
             var mode = Str(root, "mode");
             if (mode != "on") return Fail($"{StateFile} riporta modalità «{mode}»: il bouncer non è stato acceso");
+            if (!Bool(root, "flag")) return Fail($"{FlagFile} non c'è: l'unità del bouncer non può partire");
             if (!Bool(root, "active")) return Fail($"{BouncerUnit} non risulta attivo: {Str(root, "detail") ?? "nessun dettaglio"}");
             if (!Bool(root, "rules")) return Fail($"le regole del bouncer non sono nel firewall: {Str(root, "detail") ?? "nessun dettaglio"}");
             return Ok($"bouncer attivo, regole nel firewall ({(root.TryGetProperty("blocked", out var b) && b.TryGetInt64(out var n) ? n : 0)} indirizzi bloccati ora)");
@@ -104,16 +107,16 @@ public sealed class CrowdsecBouncerAction : IRemediationAction
         // Off means off: the bouncer stopped and none of its rules left in the firewall, as the unit found them.
         var state = ReadState(h, out var problem);
         if (state is null) return Fail($"{ModeFile} = off, ma {problem}: controlla con `sudo xrc-crowdsec status`");
-        var (m, active, rules) = state.Value;
-        if (m != "off" || active || rules)
-            return Fail($"{ModeFile} = off, ma {StateFile} riporta modalità «{m}», bouncer {(active ? "attivo" : "fermo")}, regole {(rules ? "ancora nel firewall" : "tolte")}: controlla con `sudo xrc-crowdsec status`");
+        var (m, flag, active, rules) = state.Value;
+        if (m != "off" || flag || active || rules)
+            return Fail($"{ModeFile} = off, ma {StateFile} riporta modalità «{m}», consenso {(flag ? "ancora presente" : "tolto")}, bouncer {(active ? "attivo" : "fermo")}, regole {(rules ? "ancora nel firewall" : "tolte")}: controlla con `sudo xrc-crowdsec status`");
         return Ok($"{ModeFile} = off, bouncer fermo e regole tolte dal firewall; {note}");
     }
 
     private static bool Installed(IHostSystem h, string package) =>
         h.Run("dpkg-query", "-W", "-f=${Status}", package) is { ExitCode: 0 } r && r.Output.Contains("install ok installed", StringComparison.Ordinal);
 
-    private static (string? Mode, bool Active, bool Rules)? ReadState(IHostSystem h, out string? problem)
+    private static (string? Mode, bool Flag, bool Active, bool Rules)? ReadState(IHostSystem h, out string? problem)
     {
         problem = null;
         if (h.ReadFile(StateFile) is not { } text) { problem = $"{StateFile} non trovato"; return null; }
@@ -121,7 +124,7 @@ public sealed class CrowdsecBouncerAction : IRemediationAction
         {
             using var doc = JsonDocument.Parse(text);
             if (doc.RootElement.ValueKind == JsonValueKind.Object)
-                return (Str(doc.RootElement, "mode"), Bool(doc.RootElement, "active"), Bool(doc.RootElement, "rules"));
+                return (Str(doc.RootElement, "mode"), Bool(doc.RootElement, "flag"), Bool(doc.RootElement, "active"), Bool(doc.RootElement, "rules"));
             problem = $"{StateFile} non è un oggetto JSON";
         }
         catch (JsonException) { problem = $"{StateFile} non è un JSON valido"; }
