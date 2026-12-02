@@ -202,6 +202,31 @@ flowchart LR
   H --> C[Critical<br/>someone got in,<br/>the server calls a malware controller,<br/>a miner, logs wiped]
 ```
 
+### Noise, targeted, dangerous
+
+Severity says what an address **tried**; on a server exposed to the internet almost every address ends up *"high ·
+site scan, web exploit"*: who asks for `/.env` once and gets a 404 looks like who found a hole. So every address also
+gets a **threat level**, decided by **what happened**:
+
+```mermaid
+flowchart LR
+  N[noise · grey<br/>closed ports, pages that do not exist,<br/>refused exploits, a few login tries] --> T[targeted · orange<br/>brute force over the threshold,<br/>exploit against a page that exists,<br/>20+ requests, back for over an hour,<br/>blacklist, ban, text for the AI]
+  T --> D[dangerous · red<br/>an attack answered 2xx,<br/>login after failures or from abroad,<br/>activity inside the host, the host calling it]
+```
+
+| Level | When | Facts (`explanation[].code`) |
+|---|---|---|
+| `dangerous` | Something got through: an exploit (`log4shell`, traversal, SQL/command injection, phpunit) or a sensitive file (`.env`, `.git`, backups, web shells) answered 2xx (up to `Policy:SucceededStatusMax`), and the same for a WAF alert of an exploit family (SQL/command injection, traversal/LFI, RFI, PHP or Java injection: an attack in a POST body that went through); a suspicious login (`LoginAfterFailures`, an unexpected country); Falco activity tied to the address (`ssh-session`, `web-exploit`); the host calling it (C2, any outbound Suricata alert); text for an AI the WAF saw in a request body the site answered 2xx | `exploit-succeeded`, `login-after-failures`, `login-unexpected-country`, `host-activity`, `c2`, `prompt-injection-delivered` |
+| `targeted` | It really worked on this server: SSH, web or mail login failures from `Policy:MediumAttempts` (10), a distributed campaign, an exploit or sensitive file against a path that exists (answered, but not 2xx and not 400/403/404/410/429/444), `Policy:TargetedMinRequests` (20) attack requests, `Policy:TargetedSpanMinRequests` (5) requests or login tries spread over `Policy:TargetedMinSpanMinutes` (60), a blacklist (a CrowdSec alert, a reputation signature such as ET DROP), a ban (fail2ban, CrowdSec), text written for the AI, commands to an industrial protocol, a successful login (any method) from an address that also attacked | `login-accepted`, `exploit-path-exists`, `login-bruteforce-rejected`, `campaign`, `blacklisted`, `banned`, `repeated`, `prompt-injection`, `ics-commands` |
+| `noise` | The rest: closed ports, pages that do not exist, refused exploits, a few login tries. Firewall blocks never make an address targeted on their own: a port scanner comes back for days without trying anything | `scan-ports`, `probe-files-not-found`, `probe-pages`, `exploit-rejected`, `login-rejected`, `waf-alerts`, `flood`, `ids`, `other` |
+
+Each report carries `level` and up to two `explanation` facts, most important first, as data (`code`, `count`, `path`,
+`status`, `user`, `service`, `source`, `country`, `minutes`): the page turns them into a sentence in Italian or English
+(*"213 requests to /wp-login.php, all refused"*), an agent into its own words. `path` and `user` are the attacker's
+text. Rows are ordered dangerous, targeted, noise; the summary adds `byLevel` (how many at each level) and
+`noiseSummary` (addresses, firewall blocks, refused requests, and `passed`, always 0: an address that got through is
+not noise). Nothing is hidden: the noise stays in the totals, the table (a filter) and the API. Severity is unchanged.
+
 ### What the guardians cost
 
 Memory measured in the lab (Ubuntu 24.04). The toolkit itself is small; Suricata is the one to plan for:
@@ -315,7 +340,7 @@ flowchart TB
       P[Parsers<br/>one per log]
       U[Attacker's text<br/>cleaned, checked for<br/>prompt injection]
       L[Linker<br/>Falco alert → the SSH session<br/>or web exploit it came from]
-      AN[Analyzer<br/>attack type · severity · campaigns]
+      AN[Analyzer<br/>attack type · severity · level · campaigns]
       GEO[Geolocation<br/>DB-IP Lite, offline]
       PST[Posture checks<br/>configuration, host audit and hardening<br/>vs. attacks: what to fix]
       ADV[Advice inbox<br/>approved in the SOC, shown never applied<br/>checked against the host: still open or fixed]
@@ -372,7 +397,8 @@ In order:
    - the **linker** ties a Falco alert, which has no address, to the attacker: the address of the SSH session the
      program was started in (`SSH_CLIENT`), the account that logged in (also through `sudo`), or the address that sent
      a web exploit just before a shell appeared under nginx;
-   - the **analyzer** groups the events by address, names the attack type and grades the severity;
+   - the **analyzer** groups the events by address, names the attack type, grades the severity and decides the
+     [threat level](#noise-targeted-dangerous) (noise, targeted, dangerous) from what happened;
    - the **geolocation** puts each address on a city, from a file on the server (no outside service is called).
 4. The **posture checks** read the host's own configuration (which guardians run, in which mode, which ports are open,
    how SSH is set) against the attacks of the period, and list what to fix, each with the command that fixes it.
@@ -979,20 +1005,27 @@ line by line, the commands the attacker runs (nmap, ssh, curl…) and what happe
 
 ![Map of the attackers, zoomed on Europe](docs/images/map-europe.jpg)
 
-The blue square is `lab-01` (Turin). Every dot is an attacking address, placed on its city; the dashed line goes from
-the attacker to the server. The colour is the severity: **red** critical, **orange** high, **yellow** medium. The map
-is OpenStreetMap: drag and zoom it as any online map.
+The blue square is `lab-01` (Turin). Every dot is an attacking address, placed on its city; the line goes from the
+attacker to the server. The colour is the [threat level](#noise-targeted-dangerous): **red** dangerous (solid line),
+**orange** targeted (dashed). The **noise** is hidden by default: *mostra il rumore (N)* at the top right shows it as
+small grey dots with no line and no label, and the choice stays in the browser. Under it, one line sums the noise up:
+*"Rumore di fondo: N indirizzi, M blocchi del firewall, nessuno è passato"*. The same on the public tab, the protected
+ones and the wall mode (`?view=map`). The basemap is bundled with the page (country outlines and cities, offline):
+drag and zoom it as any online map.
 
 ### The table
 
 ![Table of the attackers, most serious first](docs/images/table.jpg)
 
-One row per attacking address, most serious first:
+One row per attacking address, dangerous first, then targeted, then noise. The chips above it (*tutti*, *pericoloso*,
+*mirato*, *rumore*, each with its count) filter it.
 
 | Column | What it means |
 |---|---|
+| **Livello** | `pericoloso` (something got through), `mirato` (it worked on this server), `rumore` (refused or found nothing) |
 | **Gravità** | `critica` (someone got in), `alta`, `media`, `bassa` |
 | **Indirizzo / Città** | Who attacked, and from where |
+| **Cosa è successo** | Up to two facts in plain words, in the page's language: *"ha cercato file come /.env: 30 richieste, nessuno trovato"*, *"213 richieste a /wp-login.php, tutte respinte"*, *"la pagina /admin ha risposto 200 a un attacco"* |
 | **Tipo di attacco** | What they tried, in words (SSH brute force, site scan, web exploit, …) |
 | **Tentativi** | How many tries |
 | **Blocchi** | How many connections the firewall refused |
@@ -1343,8 +1376,10 @@ Without a password given, one is generated at the first install and printed once
 only the networks in `DASHBOARD_ALLOW`. To show the map to anyone (`DASHBOARD_ALLOW=all`), remember that it names the
 addresses that attack the server and says when one of them got in.
 
-The page is in **three tabs**. **Mappa** holds the numbers, the full-width map and the table of attacks received; when
-something serious happens a red label appears on the card it concerns (*accesso riuscito*, *compromesso*, *inganno AI*)
+The page is in **three tabs**. **Mappa** holds the numbers, the full-width map (targeted and dangerous addresses; the
+noise behind *mostra il rumore*) and the table of attacks received, by [threat level](#noise-targeted-dangerous); when
+something serious happens a red label appears on the card it concerns (*accesso riuscito*, *inganno AI*, and
+*compromesso: …* with what got through, only for a dangerous address active inside the host or called by it)
 instead of a banner over the map. **Stato server** holds the guardians (a traffic light each), who is connected to the
 VPN, how XRCopilotLab reaches the server, "what to fix" and the full red summary of any compromise. **Da sistemare** is
 the inbox of advice a SOC analyst approved and sent to the toolkit (`POST /api/advice`): each one shows the exact
@@ -1596,10 +1631,10 @@ The period is the last 24 hours by default (`hours`, max 720), or `since`/`until
 |---|---|
 | `intrusion_status` | Active jails, addresses banned now per jail, bans and attempts in the last 24 h, latest event. |
 | `intrusion_banned_ips` | Addresses banned now: jail, attack type, since when, location. Filter by `jail`. |
-| `intrusion_attempts` | One row per source address, most serious first: attempts, bans, accounts tried, attack types, severity, location, Suricata signatures, what Falco saw it do inside (`hostActivity`), and the text it wrote for the AI (`promptInjections`). Filters: `jail`, `attackType`, `country`, `top`. |
+| `intrusion_attempts` | One row per source address, dangerous first: [threat level](#noise-targeted-dangerous) and its `explanation`, attempts, bans, accounts tried, attack types, severity, location, Suricata signatures, what Falco saw it do inside (`hostActivity`), and the text it wrote for the AI (`promptInjections`). Filters: `jail`, `attackType`, `country`, `top`, `minLevel` (default `targeted`: the noise only counted in `byLevel`). |
 | `intrusion_ip_detail` | Everything one address did: summary, suspicious logins, timeline (up to 200 events), including the Falco alerts of the session it opened. |
 | `intrusion_suspicious_logins` | Successful SSH logins after repeated failures (Critical) or from an unexpected country (High). |
-| `intrusion_summary` | Totals, by attack type, by country, most targeted closed ports, top attackers, distributed campaigns, suspicious logins, map points (lat/lon/severity) for a map, the latest Falco alerts on the host. |
+| `intrusion_summary` | Totals, by attack type, by country, most targeted closed ports, top attackers, distributed campaigns, suspicious logins, map points (lat/lon/severity/level) for a map, the latest Falco alerts on the host, `byLevel` and `noiseSummary`. `minLevel` (default `targeted`) keeps the noise out of the top attackers and the map points so an agent does not spend its context on it; the totals always count everything. |
 | `intrusion_host_activity` | What happened **inside** the server (Falco): each alert with its rule, attack type, severity, account, command, file, and the address it was tied to (`ssh-session` or `web-exploit`) or none. Filters: `attackType`, `unlinkedOnly`. |
 | `intrusion_guardians` | The server's protection as configured now: each guardian with its role, status (ok / stopped / log-unreadable / missing), version, mode (detection or blocking); the TCP ports open to the network; sshd's settings; and how XRCopilotLab reaches the server (the customer's domain, or a temporary test tunnel). |
 | `intrusion_vpn` | The customer's VPN, if there is one: up or down, the public address users connect to, the internal network it opens, and each user (a device, or a branch router with its networks), connected now or when last, from which address and city, and whether that country is expected. No key is ever returned. The agent can propose a revocation; the customer does it with `xrc-vpn`. |
@@ -1610,13 +1645,15 @@ The period is the last 24 hours by default (`hours`, max 720), or `since`/`until
 | `intrusion_fixes` | Every fix in one list, newest first: the proposals and the SOC's advice, each with its status (`proposed`, `applying`, `awaiting-confirm`, `done`, `failed`, `rolled-back`, `undone`, `rejected`, `expired`), what the executor said, the command a person runs on the server to decide it (`decideCommand`), and `verification` (`open`, `fixed`, `unknown`) read from the host now. Filter: `hours`. |
 | `intrusion_propose_fix` | **Writes; needs the `propose` role.** Proposes a catalogue action (`kind: action`, `actionId`, `findingId`, `severity`, `reason`) or a free recommendation (`kind: advice`, `title`, `recommendation`, optional `command`). Answers with the id, the status `proposed` and the line to run on the server, `sudo xrc-remediate approve <id>`. Nothing changes on the host. The same action proposed again while still open returns the existing proposal. |
 
-REST, same parameters as query strings: `GET /api/status`, `/api/banned?jail=`, `/api/attempts?hours=&jail=&attackType=&country=&top=`,
-`/api/ips/{ip}?hours=`, `/api/suspicious-logins?hours=`, `/api/summary?hours=&top=`, `/api/host-activity?hours=&attackType=&unlinkedOnly=`,
+REST, same parameters as query strings: `GET /api/status`, `/api/banned?jail=`, `/api/attempts?hours=&jail=&attackType=&country=&top=&minLevel=`,
+`/api/ips/{ip}?hours=`, `/api/suspicious-logins?hours=`, `/api/summary?hours=&top=&minLevel=`, `/api/host-activity?hours=&attackType=&unlinkedOnly=`,
 `/api/guardians`, `/api/vpn`, `/api/audit`, `/api/posture?hours=`, `/api/advice?hours=`, `/api/site` (the server's
 name and place on the map, for the page's public tab), `/api/fixes?hours=`,
 `/api/fixes/catalog`, `/api/fixes/{id}`; and `POST /api/fixes` (role `propose`, the same fields as
 `intrusion_propose_fix` in a JSON body, `severity` required: 201 created, 200 the same action already open, 400 invalid, 403 without the
 role, 413 over 16 KB, 503 when the proposals file cannot be saved, so the proposal is refused rather than lost).
+Over REST `minLevel` (`noise`, `targeted`, `dangerous`) is optional and every level comes back without it: the page
+hides the noise on the map by itself and still counts it; an unknown name is a 400.
 
 ### Attack types
 
@@ -1790,6 +1827,10 @@ records the key's id as its source (`mcp:propose`, `api:propose`).
 | `Policy:FailuresBeforeLogin` | 3 | failures before a login that make it suspicious |
 | `Policy:CampaignMinIps` / `CampaignMaxPerIp` | 8 / 4 | distributed campaign thresholds |
 | `Policy:PortScanMinPorts` | 10 | distinct closed ports that make a port scan |
+| `Policy:MediumAttempts` | 10 | attempts that make an address medium severity; also the SSH, web and mail login failures that make it [targeted](#noise-targeted-dangerous) |
+| `Policy:TargetedMinRequests` | 20 | attack requests (web, WAF, fail2ban web jails) that make an address targeted |
+| `Policy:TargetedMinSpanMinutes` / `TargetedSpanMinRequests` | 60 / 5 | requests or login tries spread over this many minutes, at least this many, make an address targeted (firewall blocks do not count) |
+| `Policy:SucceededStatusMax` | 299 | the highest status that means an exploit or a sensitive file got an answer (dangerous); 299 leaves redirects out, for a site that redirects every unknown path (to HTTPS, to a login) |
 
 Geolocation in the `logs` mode uses **DB-IP Lite** (https://db-ip.com/db/lite.php, CC BY 4.0: commercial use allowed,
 attribution returned in every answer). The file is not in the repository: download it on the host. The DB-IP CSV
@@ -1996,8 +2037,8 @@ Fifteen tools, the same on MCP (`/mcp`) and REST (`/api`), all read-only but `in
 | Tool | The question it answers |
 |---|---|
 | `intrusion_status` | Is anything happening right now? |
-| `intrusion_summary` | What happened in this period, all in one (numbers, map, top attackers)? |
-| `intrusion_attempts` | Who attacked, most serious first? |
+| `intrusion_summary` | What happened in this period, all in one (numbers, map, top attackers, how many are noise, targeted, dangerous)? |
+| `intrusion_attempts` | Who attacked, dangerous first, and what got through? |
 | `intrusion_ip_detail` | What did this address do, step by step? |
 | `intrusion_banned_ips` | Who is blocked right now? |
 | `intrusion_suspicious_logins` | Did somebody get in who should not have? |

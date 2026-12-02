@@ -91,6 +91,8 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo, Trus
         var banned = currentBans.Select(b => b.Ip).ToHashSet();
         var bannedInPeriod = period.Where(e => e.Kind == LogEventKind.Ban).Select(e => e.SourceIp).ToHashSet();
         var campaignMembers = CampaignMembers(period, bannedInPeriod);
+        var campaignUsers = period.Where(e => e.Kind == LogEventKind.FailedLogin && e.User is not null && campaignMembers.Contains(e.SourceIp))
+            .GroupBy(e => e.SourceIp).ToDictionary(g => g.Key, g => g.First().User!);
         var suspicious = SuspiciousLogins(period).ToLookup(s => s.Ip);
         // With auth.log available, sshd attempts are counted there (one per failed password), not twice through fail2ban.
         var authAvailable = period.Any(e => e.Origin == LogOrigin.Auth);
@@ -157,6 +159,8 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo, Trus
 
             var bans = events.Count(e => e.Kind == LogEventKind.Ban);
             var severity = Grade(types, suspicious[ip].ToList(), bans, attempts, alerts.Count, ids, host);
+            var (level, explanation) = ThreatClassifier.Classify(policy, events,
+                new ThreatClassifier.Context(types, suspicious[ip].ToList(), banned.Contains(ip), campaignUsers.GetValueOrDefault(ip), authAvailable));
 
             reports.Add(new IpReport(
                 ip,
@@ -193,11 +197,15 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo, Trus
                     .Select(g => new PromptInjection(g.Key.Item1, g.Key.Item2, g.Count(), InjectionExample(g.First())))
                     .OrderByDescending(x => x.Events).Take(10).ToList(),
                 events.Min(e => e.Time),
-                events.Max(e => e.Time)));
+                events.Max(e => e.Time),
+                ThreatLevels.Name(level),
+                explanation));
         }
 
+        // What got through first, then what worked on this server, then the noise; within a level, the most serious.
         return reports
-            .OrderByDescending(r => Enum.Parse<Severity>(r.Severity))
+            .OrderByDescending(r => ThreatLevels.Of(r.Level))
+            .ThenByDescending(r => Enum.Parse<Severity>(r.Severity))
             .ThenByDescending(r => r.Attempts)
             .ThenBy(r => r.Ip, StringComparer.Ordinal)
             .ToList();
