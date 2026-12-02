@@ -110,10 +110,13 @@ apt_install_offline_safe() {
   apt_install_without_systemctl "$@"
 }
 
-# apt_install with systemctl swapped for a no-op just for this install, then restored whatever happens: the packages'
-# scripts can neither start nor enable nor unmask a service. (`systemctl enable`, used elsewhere at build, works
-# offline on the real binary.) For a moment the host's other callers of systemctl get the no-op too.
+# apt_install with systemctl swapped for a no-op just for this install, then restored: the packages' scripts can neither
+# start nor enable nor unmask a service. ONLY where systemd is not running (an image build): on a live host a kill
+# between the two mv's would leave it without systemctl, so there it refuses; apt_install_no_start uses policy-rc.d.
 apt_install_without_systemctl() {
+  if [[ -d /run/systemd/system ]]; then
+    echo "apt_install_without_systemctl: systemd is running, systemctl is never replaced on a live host" >&2; return 1
+  fi
   local sc saved="" rc=0
   sc="$(command -v systemctl || true)"
   if [[ -n "$sc" ]]; then
@@ -123,6 +126,23 @@ apt_install_without_systemctl() {
   apt_install "$@" || rc=$?
   [[ -n "$saved" ]] && mv -f "$saved" "$sc"
   return $rc
+}
+
+# apt_install without starting the services the packages install. On a live host, the Debian way: /usr/sbin/policy-rc.d
+# answering 101 ("action forbidden"), which deb-systemd-invoke and invoke-rc.d honour. Written only when there is none
+# (an existing one is the host's and is relied on), in a subshell whose traps remove it on exit, error and signal. Where
+# systemd is not running (an image build), the no-op systemctl as before.
+POLICY_RC=/usr/sbin/policy-rc.d
+apt_install_no_start() {
+  if [[ ! -d /run/systemd/system ]]; then apt_install_without_systemctl "$@"; return; fi
+  if [[ -e "$POLICY_RC" ]]; then apt_install "$@"; return; fi
+  (
+    trap 'rm -f "$POLICY_RC"' EXIT ERR
+    trap 'rm -f "$POLICY_RC"; exit 130' INT TERM
+    printf '#!/bin/sh\n# Written by xrcopilotlab-intrusion-mcp for one package install: no service starts.\nexit 101\n' > "$POLICY_RC"
+    chmod 0755 "$POLICY_RC"
+    apt_install "$@"
+  )
 }
 
 crowdsec_repo() {
@@ -204,10 +224,10 @@ UNIT
   return 0
 }
 
-# The toolkit's bouncer. Its mode file and configuration come first, then the package with the service masked and
-# systemctl swapped for a no-op: the package's own script would otherwise start it at once with the default
-# configuration (and it unmasks the service it installs), before anything here could turn it off. A failed install
-# leaves it masked and off.
+# The toolkit's bouncer. Its mode file and configuration come first, then the package with the service masked and no
+# service start allowed (apt_install_no_start: policy-rc.d on a live host): the package's own script would otherwise
+# start it at once with the default configuration, before anything here could turn it off. Afterwards it is unmasked
+# and disabled unless the mode is on, and checked inactive. A failed install leaves it masked and stopped.
 crowdsec_bouncer_install() {
   local community="${CROWDSEC_BOUNCER_COMMUNITY:-}" masked=0
   install -d -m 0755 "$CROWDSEC_CONF" "$CROWDSEC_STATE"
@@ -228,16 +248,26 @@ crowdsec_bouncer_install() {
     echo "crowdsec: installing the firewall bouncer, off"
     crowdsec_repo
     systemctl mask "$CROWDSEC_BOUNCER_UNIT" >/dev/null 2>&1 && masked=1
-    if ! apt_install_without_systemctl "$CROWDSEC_BOUNCER_PKG" ipset iptables; then
+    if ! apt_install_no_start "$CROWDSEC_BOUNCER_PKG" ipset iptables; then
+      # Masked again in case the package's script unmasked it, and stopped.
+      systemctl mask "$CROWDSEC_BOUNCER_UNIT" >/dev/null 2>&1 || true
       systemctl stop "$CROWDSEC_BOUNCER_UNIT" >/dev/null 2>&1 || true
       echo "crowdsec: the firewall bouncer did not install: left masked and off" >&2
       return 1
     fi
   fi
-  if [[ $masked -eq 1 ]]; then systemctl unmask "$CROWDSEC_BOUNCER_UNIT" >/dev/null 2>&1 || true; fi
+  # The package's script may have unmasked it already: masked once more, then unmasked cleanly.
+  if [[ $masked -eq 1 ]]; then
+    systemctl mask "$CROWDSEC_BOUNCER_UNIT" >/dev/null 2>&1 || true
+    systemctl unmask "$CROWDSEC_BOUNCER_UNIT" >/dev/null 2>&1 || true
+  fi
   # Off, unless an approved fix switched it on.
   if [[ "$(head -n 1 "$CROWDSEC_CONF/bouncer-mode" | tr -d '[:space:]')" != on ]]; then
     systemctl disable --now "$CROWDSEC_BOUNCER_UNIT" >/dev/null 2>&1 || true
+    if systemctl is-active --quiet "$CROWDSEC_BOUNCER_UNIT" 2>/dev/null; then
+      systemctl stop "$CROWDSEC_BOUNCER_UNIT" >/dev/null 2>&1 || true
+      echo "crowdsec: WARNING: the firewall bouncer was running with the mode off: stopped (systemctl status $CROWDSEC_BOUNCER_UNIT)" >&2
+    fi
     echo "crowdsec: firewall bouncer installed off (community blocklist $community). Switch it on: xrc-remediate"
   else
     echo "crowdsec: the firewall bouncer is on (an approved fix): kept"

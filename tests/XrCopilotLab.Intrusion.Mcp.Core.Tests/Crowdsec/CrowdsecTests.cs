@@ -194,16 +194,42 @@ public sealed class CrowdsecTests
         var mode = At("printf 'off\\n' > \"$CROWDSEC_CONF/bouncer-mode\"");
         var config = At("crowdsec_bouncer_config \"$community\"");
         var mask = At("systemctl mask \"$CROWDSEC_BOUNCER_UNIT\"");
-        var install = At("apt_install_without_systemctl \"$CROWDSEC_BOUNCER_PKG\"");
+        var install = At("apt_install_no_start \"$CROWDSEC_BOUNCER_PKG\"");
         var failed = At("left masked and off");
         var unmask = At("systemctl unmask \"$CROWDSEC_BOUNCER_UNIT\"");
         var disable = At("systemctl disable --now \"$CROWDSEC_BOUNCER_UNIT\"");
-        Assert.True(mode < config && config < mask && mask < install && install < failed && failed < unmask && unmask < disable,
-            "mode file and settings first, then masked, installed with no systemctl, off; a failed install returns still masked");
-        // The no-op systemctl is put back whatever the install did.
+        var inactive = At("systemctl is-active --quiet \"$CROWDSEC_BOUNCER_UNIT\"");
+        Assert.True(mode < config && config < mask && mask < install && install < failed && failed < unmask && unmask < disable && disable < inactive,
+            "mode file and settings first, then masked, installed with no service start, off and checked inactive; a failed install returns still masked");
+        Assert.DoesNotContain("apt_install_without_systemctl", body);
+    }
+
+    [Fact]
+    public void Systemctl_is_never_replaced_on_a_live_host()
+    {
+        // The swap refuses before any mv when systemd runs.
         var swap = Function("apt_install_without_systemctl");
-        Assert.Contains("apt_install \"$@\" || rc=$?", swap);
-        Assert.Contains("mv -f \"$saved\" \"$sc\"", swap);
+        var guard = swap.IndexOf("if [[ -d /run/systemd/system ]]; then", StringComparison.Ordinal);
+        var refuse = swap.IndexOf("return 1", StringComparison.Ordinal);
+        var firstMv = swap.IndexOf("mv \"$sc\"", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && refuse > guard && firstMv > refuse, "the guard comes before the swap");
+        // Its only callers take it when systemd is not running: right after a check that returns when it is, or on
+        // the "not running" branch.
+        Assert.Contains("if [[ -d /run/systemd/system ]]; then apt_install \"$@\"; return; fi\n  apt_install_without_systemctl \"$@\"", Function("apt_install_offline_safe"));
+        Assert.Contains("if [[ ! -d /run/systemd/system ]]; then apt_install_without_systemctl \"$@\"; return; fi", Function("apt_install_no_start"));
+        Assert.Equal(2, Regex.Matches(Guardians, @"\bapt_install_without_systemctl ""\$@""").Count);
+
+        // On a live host: policy-rc.d (exit 101), only when there is none, removed by the subshell's traps.
+        var noStart = Function("apt_install_no_start");
+        Assert.Contains("POLICY_RC=/usr/sbin/policy-rc.d", Guardians);
+        Assert.Contains("if [[ -e \"$POLICY_RC\" ]]; then apt_install \"$@\"; return; fi", noStart);
+        var trap = noStart.IndexOf("trap 'rm -f \"$POLICY_RC\"' EXIT ERR", StringComparison.Ordinal);
+        var signals = noStart.IndexOf("trap 'rm -f \"$POLICY_RC\"; exit 130' INT TERM", StringComparison.Ordinal);
+        var write = noStart.IndexOf("> \"$POLICY_RC\"", StringComparison.Ordinal);
+        var install = noStart.IndexOf("apt_install \"$@\"\n  )", StringComparison.Ordinal);
+        Assert.True(trap > 0 && signals > trap && write > signals && install > write, "traps set before the file is written, install inside the subshell");
+        Assert.Contains("exit 101", noStart);
+        Assert.Contains("chmod 0755 \"$POLICY_RC\"", noStart);
     }
 
     [Fact]
