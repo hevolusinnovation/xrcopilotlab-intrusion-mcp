@@ -66,7 +66,8 @@ public static class AlertPlanner
         foreach (var f in incidents.Where(f => !state.Incidents.Contains(f.Id)))
         {
             var title = t.Incidents.GetValueOrDefault(f.Id) ?? string.Format(CultureInfo.InvariantCulture, t.IncidentOther, Clean(f.Id, 60));
-            messages.Add(new(AlertKind.Incident, f.Id, Compose(t.IncidentTitle, host, [title, Clean(f.Evidence, 300)], t, pageUrl)));
+            // The finding's evidence is in English and names places from the logs: left out, the page has it.
+            messages.Add(new(AlertKind.Incident, f.Id, Compose(t.IncidentTitle, host, [title], t, pageUrl)));
         }
 
         // Dangerous addresses not announced in the last 24 hours.

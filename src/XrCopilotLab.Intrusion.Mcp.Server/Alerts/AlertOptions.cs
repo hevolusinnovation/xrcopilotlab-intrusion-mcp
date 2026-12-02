@@ -26,6 +26,17 @@ public sealed class AlertOptions
     public int Cap => Math.Clamp(MaxPerHour, 1, 100);
 
     public string Lang => string.Equals(Language?.Trim(), "en", StringComparison.OrdinalIgnoreCase) ? "en" : "it";
+
+    /// <summary>
+    /// Takes the alerts' settings (the bot token among them, which systemd puts in the service's environment) out of
+    /// the environment a child process would inherit: dpkg-query, systemctl and the rest never see the token.
+    /// </summary>
+    public static void ScrubChildEnvironment(System.Diagnostics.ProcessStartInfo start)
+    {
+        foreach (var key in start.Environment.Keys.Where(k => k.StartsWith(SectionName + "__", StringComparison.OrdinalIgnoreCase)
+                                                             || k.StartsWith(SectionName + ":", StringComparison.OrdinalIgnoreCase)).ToList())
+            start.Environment.Remove(key);
+    }
 }
 
 public sealed class TelegramOptions

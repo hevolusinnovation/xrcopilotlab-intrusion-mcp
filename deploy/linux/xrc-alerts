@@ -31,18 +31,20 @@ WAIT_SECONDS=120
 die() { echo "xrc-alerts: $*" >&2; exit 1; }
 usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
-TMP=""
-cleanup() { [[ -n "$TMP" ]] && rm -rf "$TMP"; return 0; }
-trap cleanup EXIT
+# One private folder for the whole run, made here and not inside a $( ) (a subshell's variable would never reach the
+# trap): the curl configuration with the token lives in it for the length of one call, and the folder goes at exit.
+TMP="$(umask 077 && mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 
-# tg <token> <method> [query]: the Bot API, with the token in a curl config file only root can read (never in ps).
-# Prints the answer; fails on an HTTP error or a timeout.
+# tg <token> <method> [query]: the Bot API, with the token in a curl config file only root can read (never in ps),
+# removed as soon as curl has read it. Prints the answer; fails on an HTTP error or a timeout.
 tg() {
-  local token="$1" method="$2" query="${3:-}" max=20
+  local token="$1" method="$2" query="${3:-}" max=20 rc=0
   [[ "$method" == getUpdates ]] && max=40
-  [[ -n "$TMP" ]] || TMP="$(umask 077 && mktemp -d)"
   ( umask 077 && printf 'url = "%s/bot%s/%s%s"\n' "$API" "$token" "$method" "${query:+?$query}" > "$TMP/curl.conf" )
-  curl --fail --silent --show-error --proto '=https' --connect-timeout 10 --max-time "$max" -K "$TMP/curl.conf"
+  curl --fail --silent --show-error --proto '=https' --connect-timeout 10 --max-time "$max" -K "$TMP/curl.conf" || rc=$?
+  rm -f "$TMP/curl.conf"
+  return $rc
 }
 
 # set_lines <prefix> [line...]: replaces the lines of alerts.env that start with the prefix, atomically, keeping the
@@ -69,7 +71,7 @@ restart_service() {
 }
 
 cmd_telegram() {
-  local token me since answer found chat name deadline
+  local token me since answer found chat name user code deadline
   [[ -x "$BIN" ]] || die "$BIN non trovato: installa prima il toolkit (install.sh)"
   echo "1. Su Telegram apri @BotFather, scrivi /newbot e segui le istruzioni: alla fine ti dà il token del bot."
   read -rsp "2. Incolla qui il token (non viene mostrato): " token; echo
@@ -80,13 +82,18 @@ cmd_telegram() {
   echo "Bot trovato: @${name:-?}"
 
   since="$(date +%s)"
-  echo "3. Ora apri il bot su Telegram (https://t.me/${name:-<il tuo bot>}) e mandagli un messaggio qualsiasi (anche solo «ciao»)."
+  # A code used once: anyone can write to a bot, only the person at this terminal knows what to write.
+  code="xrc-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  echo "3. Ora apri il bot su Telegram (https://t.me/${name:-<il tuo bot>}) e mandagli esattamente questo messaggio:"
+  echo
+  echo "      $code"
+  echo
   echo "   Aspetto fino a $WAIT_SECONDS secondi..."
   deadline=$(( since + WAIT_SECONDS ))
   found=""
   while [[ $(date +%s) -lt $deadline ]]; do
     if answer="$(tg "$token" getUpdates 'timeout=25&allowed_updates=%5B%22message%22%5D')"; then
-      if found="$(printf '%s' "$answer" | "$BIN" alerts chat-id --since "$since")"; then break; fi
+      if found="$(printf '%s' "$answer" | "$BIN" alerts chat-id --since "$since" --code "$code")"; then break; fi
       # Older messages still waiting make Telegram answer at once: not too often.
       sleep 2
     else
@@ -94,10 +101,10 @@ cmd_telegram() {
       sleep 5
     fi
   done
-  [[ -n "$found" ]] || die "nessun messaggio arrivato al bot in $WAIT_SECONDS secondi: rilancia sudo xrc-alerts telegram"
-  chat="${found%%$'\t'*}"; name="${found#*$'\t'}"
+  [[ -n "$found" ]] || die "il codice $code non è arrivato al bot in $WAIT_SECONDS secondi: rilancia sudo xrc-alerts telegram"
+  IFS=$'\t' read -r chat name user <<< "$found"
   [[ "$chat" =~ ^-?[0-9]+$ ]] || die "risposta di Telegram inattesa: nulla è stato salvato"
-  read -rp "Messaggio ricevuto da «$name». Sei tu? [s/N] " answer
+  read -rp "Codice ricevuto da «$name» (${user:-nessun nome utente}). Sei tu? [s/N] " answer
   [[ "$answer" =~ ^[sS]$ ]] || die "nulla è stato salvato: rilancia e scrivi tu al bot"
 
   set_lines 'Alerts__Telegram__' "Alerts__Telegram__BotToken=$token" "Alerts__Telegram__ChatId=$chat"

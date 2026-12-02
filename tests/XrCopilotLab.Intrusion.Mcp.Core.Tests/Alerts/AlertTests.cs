@@ -145,6 +145,7 @@ public sealed class AlertTests : IDisposable
         Assert.Equal(1, await Run(s));
         var text = Assert.Single(_sender.Texts);
         Assert.StartsWith("INCIDENTE · web-01\nQualcuno è entrato via SSH indovinando la password.", text);
+        Assert.DoesNotContain("last seen", text); // the finding's English evidence stays on the page
 
         _clock.Now = Start.AddMinutes(1);
         Assert.Equal(0, await Run(s));
@@ -331,6 +332,21 @@ public sealed class AlertTests : IDisposable
             Body = await request.Content!.ReadAsStringAsync(ct);
             return new HttpResponseMessage(Status) { Content = new StringContent(Answer) };
         }
+    }
+
+    [Fact]
+    public void Child_processes_never_inherit_the_alerts_settings()
+    {
+        Environment.SetEnvironmentVariable("Alerts__Telegram__BotToken", FakeToken);
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("true");
+            Assert.True(psi.Environment.ContainsKey("Alerts__Telegram__BotToken"));
+            AlertOptions.ScrubChildEnvironment(psi);
+            Assert.DoesNotContain(psi.Environment.Keys, k => k.StartsWith("Alerts__", StringComparison.OrdinalIgnoreCase));
+            Assert.True(psi.Environment.ContainsKey("PATH") || OperatingSystem.IsWindows());
+        }
+        finally { Environment.SetEnvironmentVariable("Alerts__Telegram__BotToken", null); }
     }
 
     private sealed class FakeSender : IAlertSender
