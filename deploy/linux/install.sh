@@ -24,6 +24,10 @@
 #                remediation is xrc-remediate, with which a person on the host approves (or rejects) the fixes agents
 #                and SOC analysts propose: only catalogue fixes, applied by fixed code, nothing applies a fix by itself
 #                (a boot-time unit only puts back the lockout fixes a reboot left on trial)
+#   --env-file FILE
+#                read the settings below (and the keys, the dashboard's user and password, the VPN's, the alerts') from
+#                a file of KEY=value lines, root's only (chmod 600): the way to give secrets without the command line or
+#                the shell's history. See install.env.example. A variable already in the environment wins over the file
 #   --no-dashboard
 #                do not publish the monitoring page (dashboard.sh: nginx on port 8471, HTTPS, internal network only; the map
 #                is public, the other tabs ask for DASHBOARD_USER and DASHBOARD_PASSWORD)
@@ -45,7 +49,12 @@
 #                   an approved fix (xrc-remediate approve, crowdsec-enable-bouncer), also blocks the community blocklist
 #   Each is kept by later runs that do not give it.
 # Alerts on the phone (Telegram) for a new dangerous address, a COMPROMISED server or a new incident: off until
-# sudo xrc-alerts telegram (asks the bot's token, hidden, and finds the chat); xrc-alerts test, status, off.
+# sudo xrc-alerts telegram (asks the bot's token, hidden, and finds the chat); xrc-alerts test, status, off. Or, without
+# asking, from the environment or the --env-file (written to /etc/xrcopilotlab-intrusion-mcp/alerts.env, 0640):
+#   TELEGRAM_BOT_TOKEN  the bot's token (@BotFather), with TELEGRAM_CHAT_ID; TELEGRAM_BOT_TOKEN=none switches them off
+#   TELEGRAM_CHAT_ID    the chat the alerts go to (a number; sudo xrc-alerts telegram finds it the first time)
+#   ALERTS_LANGUAGE     it (default) or en
+#   ALERTS_PAGE_URL     the monitoring page's address, added to each message (https://…), or none
 # Every run records, as root, when it ran and the files it wrote (/var/lib/xrcopilotlab-toolkit: maintenance.log,
 # managed.tsv): the toolkit does not report its own units, nor Falco's alerts on its own accounts and sudoers rule, as an
 # intruder's.
@@ -57,12 +66,15 @@ NEW_KEY=0
 PROPOSE_KEY=0
 DASHBOARD=1
 WITH=()
+ENV_FILE_IN=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-start) START=0 ;;
     --new-key)  NEW_KEY=1 ;;
     --propose-key) PROPOSE_KEY=1 ;;
     --no-dashboard) DASHBOARD=0 ;;
+    --env-file) [[ $# -ge 2 ]] || { echo "--env-file needs a file" >&2; exit 2; }; ENV_FILE_IN="$2"; shift ;;
+    --env-file=*) ENV_FILE_IN="${1#--env-file=}" ;;
     --with)     [[ $# -ge 2 ]] || { echo "--with needs a list, e.g. --with fail2ban,suricata" >&2; exit 2; }; IFS=, read -ra WITH <<< "$2"; shift ;;
     --with=*)   IFS=, read -ra WITH <<< "${1#--with=}" ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -81,6 +93,30 @@ OLD_VERSION="$(cat "$APP_DIR/VERSION" 2>/dev/null || true)"
 [[ -z "$OLD_VERSION" && -f "$APP_DIR/XrCopilotLab.Intrusion.Mcp.Server" ]] && OLD_VERSION="an earlier version"
 
 [[ $EUID -eq 0 ]] || { echo "run as root: sudo $0" >&2; exit 1; }
+
+# --env-file: KEY=value lines, read as data (never run as a script), only the toolkit's own settings. A variable already
+# in the environment wins. Errors name the line, never its value (it may be a key or a token).
+ENV_KEYS_RE='^(INTRUSION_MCP_(API_KEY|API_KEY_HASH|PROPOSE_KEY)|PUBLIC_URL|SITE_(TITLE|LOGO)|TRUSTED_SOURCES|CROWDSEC_BOUNCER_COMMUNITY|DASHBOARD_(USER|PASSWORD|ALLOW|PORT)|VPN_[A-Z0-9_]+|SURICATA_INTERFACE|EGRESS_[A-Z0-9_]+|TELEGRAM_(BOT_TOKEN|CHAT_ID)|ALERTS_(LANGUAGE|PAGE_URL))$'
+load_env_file() {
+  local file="$1" line key value n=0
+  [[ -f "$file" && -r "$file" ]] || { echo "--env-file: $file not found" >&2; exit 2; }
+  if [[ -n "$(find "$file" -perm /077 2>/dev/null)" ]]; then echo "--env-file: $file is readable by others: chmod 600 $file" >&2; exit 2; fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1)); line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Z][A-Z0-9_]*)=(.*)$ ]] || { echo "--env-file: line $n is not KEY=value" >&2; exit 2; }
+    key="${BASH_REMATCH[2]}"; value="${BASH_REMATCH[3]}"
+    [[ "$key" =~ $ENV_KEYS_RE ]] || { echo "--env-file: line $n: $key is not a setting of the toolkit" >&2; exit 2; }
+    if [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]]; then value="${BASH_REMATCH[1]}"; fi
+    [[ -n "${!key+x}" ]] && continue
+    printf -v "$key" '%s' "$value"
+    export "${key?}"
+  done < "$file"
+  echo "settings: $file"
+}
+[[ -z "$ENV_FILE_IN" ]] || load_env_file "$ENV_FILE_IN"
+# The bot's token goes to xrc-alerts only, never in the environment of the other programs this script runs.
+TG_TOKEN="${TELEGRAM_BOT_TOKEN:-}"; export -n TELEGRAM_BOT_TOKEN 2>/dev/null || true; unset TELEGRAM_BOT_TOKEN
 # shellcheck source=guardians.sh
 . "$HERE/guardians.sh"
 # shellcheck source=dashboard.sh
@@ -98,6 +134,11 @@ fi
 PKG_RID="$(cat "$HERE/RID" 2>/dev/null || true)"
 case "$(uname -m)" in x86_64) HOST_RID=linux-x64 ;; aarch64|arm64) HOST_RID=linux-arm64 ;; *) HOST_RID="$(uname -m)" ;; esac
 [[ -z "$PKG_RID" || "$PKG_RID" == "$HOST_RID" ]] || { echo "this package is for $PKG_RID, this server is $HOST_RID: use the $HOST_RID package" >&2; exit 1; }
+
+# The alerts' settings are checked before anything changes, too (the xrc-alerts of this package).
+if [[ -n "$TG_TOKEN${TELEGRAM_CHAT_ID:-}${ALERTS_LANGUAGE:-}${ALERTS_PAGE_URL:-}" ]]; then
+  TELEGRAM_BOT_TOKEN="$TG_TOKEN" bash "$HERE/xrc-alerts" from-env --check
+fi
 
 # The trusted sources are checked before anything changes: a typo must not leave the office on the map as an attacker.
 TRUSTED_LINES=()
@@ -266,6 +307,11 @@ crowdsec_whitelist || true
 # alerts.env, if there is one, is the customer's: kept, only its mode and owner put right.
 install -m 0755 "$HERE/xrc-alerts" /usr/local/sbin/xrc-alerts
 if [[ -f "$ETC_DIR/alerts.env" ]]; then chgrp "$USER_NAME" "$ETC_DIR/alerts.env" && chmod 0640 "$ETC_DIR/alerts.env"; echo "alerts: $ETC_DIR/alerts.env kept"; fi
+# Given in the environment or the --env-file: written there now (checked above); the service starts below with them.
+if [[ -n "$TG_TOKEN${TELEGRAM_CHAT_ID:-}${ALERTS_LANGUAGE:-}${ALERTS_PAGE_URL:-}" ]]; then
+  TELEGRAM_BOT_TOKEN="$TG_TOKEN" /usr/local/sbin/xrc-alerts from-env
+fi
+unset TG_TOKEN
 
 install -m 0644 "$HERE/$SERVICE.service" "$UNIT"
 managed_record "$UNIT"

@@ -125,6 +125,118 @@ public sealed class AlertScriptTests
         Assert.Equal(2, AlertsCommand.ChatId(["--since", "-5", "--code", "xrc-0a1b2c3d"], new StringReader(updates), TextWriter.Null, TextWriter.Null));
     }
 
+    private const string FakeToken = "123456789:AAFakeTokenForTestsOnly_abcdefghijklmnop";
+
+    [Theory]
+    [InlineData("TELEGRAM_BOT_TOKEN=" + FakeToken + "\nTELEGRAM_CHAT_ID=42", 0, "OK")]
+    [InlineData("TELEGRAM_BOT_TOKEN=" + FakeToken + "\nTELEGRAM_CHAT_ID=-1001234567", 0, "OK")]
+    [InlineData("TELEGRAM_BOT_TOKEN=none", 0, "OK")]
+    [InlineData("ALERTS_LANGUAGE=en\nALERTS_PAGE_URL=https://sentinel.example.com:8471/", 0, "OK")]
+    [InlineData("TELEGRAM_BOT_TOKEN=" + FakeToken, 1, "vanno insieme")]
+    [InlineData("TELEGRAM_CHAT_ID=42", 1, "vanno insieme")]
+    [InlineData("TELEGRAM_BOT_TOKEN=not-a-token\nTELEGRAM_CHAT_ID=42", 1, "non sembra il token")]
+    [InlineData("TELEGRAM_BOT_TOKEN=" + FakeToken + "\nTELEGRAM_CHAT_ID=abc", 1, "deve essere un numero")]
+    [InlineData("ALERTS_LANGUAGE=fr", 1, "it oppure en")]
+    [InlineData("ALERTS_PAGE_URL=javascript:alert(1)", 1, "http(s)")]
+    public void From_env_checks_every_setting_before_writing_and_never_prints_the_token(string env, int exit, string expected)
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists("/bin/bash")) return;
+        var lines = Script.Split('\n');
+        var program = "set -euo pipefail\n"
+                      + string.Join('\n', lines.Where(l => l.StartsWith("TOKEN_RE=", StringComparison.Ordinal) || l.StartsWith("PAGE_RE=", StringComparison.Ordinal) || l.StartsWith("die() ", StringComparison.Ordinal)))
+                      + "\nset_lines() { echo WROTE; }\n" + Function("cmd_from_env") + "\n}\ncmd_from_env 1 && echo OK\n";
+        var (code, output) = RunBash(program, env.Split('\n').Select(l => l.Split('=', 2)).ToDictionary(p => p[0], p => p[1]));
+        Assert.Equal(exit, code);
+        Assert.Contains(expected, output);
+        Assert.DoesNotContain("WROTE", output);           // --check writes nothing
+        Assert.DoesNotContain("AAFakeToken", output);     // and never shows the token
+    }
+
+    [Fact]
+    public void From_env_is_wired_into_install_checked_first_and_the_token_kept_from_other_programs()
+    {
+        var install = File.ReadAllText(RepoFile("deploy", "linux", "install.sh"));
+        var check = install.IndexOf("TELEGRAM_BOT_TOKEN=\"$TG_TOKEN\" bash \"$HERE/xrc-alerts\" from-env --check", StringComparison.Ordinal);
+        var trusted = install.IndexOf("# The trusted sources are checked before anything changes", StringComparison.Ordinal);
+        var write = install.IndexOf("TELEGRAM_BOT_TOKEN=\"$TG_TOKEN\" /usr/local/sbin/xrc-alerts from-env\n", StringComparison.Ordinal);
+        var shipped = install.IndexOf("install -m 0755 \"$HERE/xrc-alerts\" /usr/local/sbin/xrc-alerts", StringComparison.Ordinal);
+        Assert.True(check > 0 && check < trusted, "checked before anything changes");
+        Assert.True(shipped > 0 && write > shipped, "written by the command just installed");
+        Assert.Contains("export -n TELEGRAM_BOT_TOKEN", install);
+        Assert.Contains("unset TG_TOKEN", install);
+        Assert.Contains("from-env) ", Script);
+        var package = File.ReadAllText(RepoFile("deploy", "package.sh"));
+        Assert.Contains("\"$HERE/deploy/linux/install.env.example\"", package);
+        foreach (var example in new[] { RepoFile("deploy", "linux", "install.env.example"), RepoFile("deploy", "docker", "server.env.example"), RepoFile("lab", ".env.example") })
+        {
+            var text = File.ReadAllText(example);
+            Assert.Contains("TELEGRAM_BOT_TOKEN=", text);
+            Assert.Contains("TELEGRAM_CHAT_ID=", text);
+            Assert.DoesNotMatch(new Regex(@"TELEGRAM_BOT_TOKEN=\S"), text.Replace("TELEGRAM_BOT_TOKEN=none", "", StringComparison.Ordinal)); // no real token
+        }
+        var lab = File.ReadAllText(RepoFile("lab", "docker-compose.yml"));
+        Assert.Contains("TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}", lab);
+    }
+
+    [Fact]
+    public void Install_env_file_is_read_as_data_with_the_toolkits_settings_only()
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists("/bin/bash")) return;
+        var install = File.ReadAllText(RepoFile("deploy", "linux", "install.sh"));
+        var re = install.Split('\n').Single(l => l.StartsWith("ENV_KEYS_RE=", StringComparison.Ordinal));
+        var start = install.IndexOf("load_env_file() {", StringComparison.Ordinal);
+        var loader = install[start..install.IndexOf("\n}\n", start, StringComparison.Ordinal)] + "\n}\n";
+        var dir = Directory.CreateTempSubdirectory("xrc-envfile-");
+        try
+        {
+            string Write(string name, string text)
+            {
+                var path = Path.Combine(dir.FullName, name);
+                File.WriteAllText(path, text);
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                return path;
+            }
+            var good = Write("good.env", $"# comment\n\nTELEGRAM_BOT_TOKEN=\"{FakeToken}\"\nexport TELEGRAM_CHAT_ID=42\nALERTS_LANGUAGE='en'\nDASHBOARD_USER=fromfile\nSITE_TITLE=$(touch {dir.FullName}/pwned)\n");
+            var program = $"set -euo pipefail\n{re}\n{loader}load_env_file \"$1\"\necho \"chat=$TELEGRAM_CHAT_ID lang=$ALERTS_LANGUAGE user=$DASHBOARD_USER\"\nbash -c '[[ $TELEGRAM_BOT_TOKEN == {FakeToken} ]] && echo exported'\n";
+            var (code, output) = RunBash(program, new() { ["DASHBOARD_USER"] = "fromenv" }, good);
+            Assert.True(code == 0, output);
+            Assert.Contains("chat=42 lang=en user=fromenv", output); // quotes taken off, the environment wins
+            Assert.Contains("exported", output);
+            Assert.False(File.Exists(Path.Combine(dir.FullName, "pwned")), "a value is data, never run");
+
+            var bad = Write("bad.env", $"TELEGRAM_BOT_TOKEN={FakeToken}\nLD_PRELOAD=/tmp/x.so\n");
+            (code, output) = RunBash(program, [], bad);
+            Assert.Equal(2, code);
+            Assert.Contains("line 2: LD_PRELOAD is not a setting of the toolkit", output);
+            var malformed = Write("malformed.env", $"this is {FakeToken}\n");
+            (code, output) = RunBash(program, [], malformed);
+            Assert.Equal(2, code);
+            Assert.Contains("line 1 is not KEY=value", output);
+            Assert.DoesNotContain("AAFakeToken", output);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    private static (int Code, string Output) RunBash(string program, Dictionary<string, string> env, params string[] args)
+    {
+        var dir = Directory.CreateTempSubdirectory("xrc-bash-");
+        try
+        {
+            var script = Path.Combine(dir.FullName, "run.sh");
+            File.WriteAllText(script, program);
+            var psi = new System.Diagnostics.ProcessStartInfo("/bin/bash", [script, .. args]) { RedirectStandardError = true, RedirectStandardOutput = true };
+            foreach (var key in psi.Environment.Keys.Where(k => k.StartsWith("TELEGRAM_", StringComparison.Ordinal) || k.StartsWith("ALERTS_", StringComparison.Ordinal) || k.StartsWith("DASHBOARD_", StringComparison.Ordinal)).ToList())
+                psi.Environment.Remove(key);
+            foreach (var (k, v) in env) psi.Environment[k] = v;
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            var stdout = p.StandardOutput.ReadToEndAsync();
+            var stderr = p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            return (p.ExitCode, stdout.Result + stderr);
+        }
+        finally { dir.Delete(true); }
+    }
+
     private static string Function(string name)
     {
         var start = Script.IndexOf(name + "() {", StringComparison.Ordinal);

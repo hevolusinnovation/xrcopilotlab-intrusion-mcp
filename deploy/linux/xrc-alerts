@@ -9,6 +9,12 @@
 #   xrc-alerts page <url>      the monitoring page's address, added to each message (https://…), or "none"
 #   xrc-alerts status          on or off, the chat, the language (never the token)
 #   xrc-alerts off             no more alerts (the Telegram settings are removed)
+#   xrc-alerts from-env [--check]
+#                              the same settings from the environment, without asking (install.sh --env-file, Docker's
+#                              server.env, the lab's .env): TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID together
+#                              (TELEGRAM_BOT_TOKEN=none: off), ALERTS_LANGUAGE it|en, ALERTS_PAGE_URL https://… or none.
+#                              Nothing given: nothing changes. --check only checks them. No restart: the caller starts
+#                              the service
 #
 # The token is never shown, never put on a command line (curl reads it from a private file) and is kept in
 # /etc/xrcopilotlab-intrusion-mcp/alerts.env, readable by root and the toolkit's service only. Run as root.
@@ -29,7 +35,7 @@ PAGE_RE='^https?://[A-Za-z0-9.:/_~%+-]+$'
 WAIT_SECONDS=120
 
 die() { echo "xrc-alerts: $*" >&2; exit 1; }
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 # One private folder for the whole run, made here and not inside a $( ) (a subshell's variable would never reach the
 # trap): the curl configuration with the token lives in it for the length of one call, and the folder goes at exit.
@@ -123,6 +129,33 @@ cmd_status() {
   echo "Avvisi: Telegram, chat $chat, lingua ${lang:-it}${page:+, pagina $page}"
 }
 
+# The settings from the environment (see from-env above): all checked before anything is written, the token never shown.
+cmd_from_env() {
+  local check="$1" token chat lang="${ALERTS_LANGUAGE:-}" page="${ALERTS_PAGE_URL:-}"
+  token="$(printf '%s' "${TELEGRAM_BOT_TOKEN:-}" | tr -d '[:space:]')"
+  chat="$(printf '%s' "${TELEGRAM_CHAT_ID:-}" | tr -d '[:space:]')"
+  if [[ "$token" != none && ( -n "$token" || -n "$chat" ) ]]; then
+    [[ -n "$token" && -n "$chat" ]] || die "TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID vanno insieme (la chat la trova sudo xrc-alerts telegram): nulla è stato salvato"
+    [[ "$token" =~ $TOKEN_RE ]] || die "TELEGRAM_BOT_TOKEN non sembra il token di un bot (numeri, due punti, almeno 30 caratteri): nulla è stato salvato"
+    [[ "$chat" =~ ^-?[0-9]{1,20}$ ]] || die "TELEGRAM_CHAT_ID deve essere un numero (es. 123456789, o -100… per un gruppo): nulla è stato salvato"
+  fi
+  [[ -z "$lang" || "$lang" == it || "$lang" == en ]] || die "ALERTS_LANGUAGE: it oppure en"
+  [[ -z "$page" || "$page" == none || "$page" =~ $PAGE_RE ]] || die "ALERTS_PAGE_URL: http(s)://… oppure none"
+  [[ "$check" == 1 ]] && return 0
+
+  if [[ "$token" == none ]]; then
+    if [[ -f "$ENV_FILE" ]]; then set_lines 'Alerts__Telegram__'; fi
+    echo "avvisi: spenti (TELEGRAM_BOT_TOKEN=none)"
+  elif [[ -n "$token" ]]; then
+    set_lines 'Alerts__Telegram__' "Alerts__Telegram__BotToken=$token" "Alerts__Telegram__ChatId=$chat"
+    echo "avvisi: Telegram, chat $chat (il token è in $ENV_FILE, mai mostrato)"
+  fi
+  unset token
+  if [[ -n "$lang" ]]; then set_lines 'Alerts__Language=' "Alerts__Language=$lang"; echo "avvisi: lingua $lang"; fi
+  if [[ "$page" == none ]]; then set_lines 'Alerts__PageUrl='
+  elif [[ -n "$page" ]]; then set_lines 'Alerts__PageUrl=' "Alerts__PageUrl=$page"; echo "avvisi: pagina $page"; fi
+}
+
 case "${1:-}" in
   telegram) [[ $# -eq 1 ]] || usage; cmd_telegram ;;
   test)     [[ $# -eq 1 ]] || usage; [[ -f "$ENV_FILE" ]] || die "avvisi non configurati: sudo xrc-alerts telegram"
@@ -135,6 +168,7 @@ case "${1:-}" in
             fi
             restart_service ;;
   status)   [[ $# -eq 1 ]] || usage; cmd_status ;;
+  from-env) if [[ $# -eq 1 ]]; then cmd_from_env 0; elif [[ $# -eq 2 && "$2" == --check ]]; then cmd_from_env 1; else usage; fi ;;
   off)      [[ $# -eq 1 ]] || usage
             if [[ -f "$ENV_FILE" ]]; then set_lines 'Alerts__Telegram__'; fi
             echo "Avvisi spenti."; restart_service ;;
