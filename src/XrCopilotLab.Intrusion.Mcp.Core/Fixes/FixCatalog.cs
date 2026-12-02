@@ -66,11 +66,11 @@ public static class FixCatalog
             "egress-ip-observe-only", "ip-mode",
             "Da un dispositivo dell'ufficio o dal telefono con la VPN apri un sito qualunque (deve funzionare), poi prova `curl -m 5 http://192.0.2.1` (indirizzo di prova sempre nella lista: deve fallire subito con «Connection refused»), poi lancia `sudo xrc-remediate confirm {id}`."),
         new("crowdsec-enable-bouncer", "CrowdSec blocca davvero chi attacca",
-            "CrowdSec smette di limitarsi a riconoscere gli attacchi: gli indirizzi che decide di bannare (un attacco vero, come un tentativo lento di indovinare le password, mai una semplice scansione) vengono fermati dal firewall del server. Con la lista della community vengono fermati anche gli indirizzi segnalati da altri server. Gli indirizzi fidati (TRUSTED_SOURCES), la VPN e il server stesso sono in una lista bianca e non vengono mai bloccati.",
+            "CrowdSec smette di limitarsi a riconoscere gli attacchi: gli indirizzi che banna per un attacco vero (come un tentativo lento di indovinare le password, mai per una semplice scansione) vengono fermati dal firewall del server. Prima di accenderlo le decisioni contro gli indirizzi fidati vengono tolte, e non ne nascono di nuove: TRUSTED_SOURCES, la VPN e le reti dietro i suoi router, gli indirizzi da cui si collegano adesso, il server stesso. La lista della community è esclusa (salvo CROWDSEC_BOUNCER_COMMUNITY=on).",
             ["crowdsec-no-bouncer"], FixRisk.Lockout, "blindato", false,
             ["echo on | sudo tee /etc/xrcopilotlab-crowdsec/bouncer-mode && sudo systemctl restart xrcopilotlab-crowdsec-bouncer-apply.service"],
             "Se l'ha applicata l'esecutore: `sudo xrc-remediate undo <id>` spegne il bouncer e toglie le sue regole dal firewall. A mano: `echo off | sudo tee /etc/xrcopilotlab-crowdsec/bouncer-mode && sudo systemctl restart xrcopilotlab-crowdsec-bouncer-apply.service`. Un indirizzo bloccato per errore si libera con `sudo cscli decisions delete --ip <indirizzo>`.",
-            "Apri una NUOVA sessione SSH (non questa) e la pagina di monitoraggio da un browser, poi lancia `sudo xrc-remediate confirm {id}`: un nuovo accesso dimostra che il bouncer non ti ha chiuso fuori."),
+            "Apri una NUOVA sessione SSH (non questa) dall'indirizzo da cui lavori di solito, e la pagina di monitoraggio da un browser, poi lancia `sudo xrc-remediate confirm {id}`. Dopo la conferma un blocco sbagliato non torna indietro da solo: se un giorno resti fuori, entra dalla console del provider e lancia `sudo cscli decisions delete --ip <il tuo indirizzo>` o `sudo xrc-remediate undo {id}`."),
     ];
 
     // The two egress entries differ only by the mode file they switch.

@@ -39,7 +39,7 @@ public static class PostureChecks
     private static readonly HashSet<string> ConfigurationIds = new(StringComparer.Ordinal)
     {
         "lab-image", "ssh-password-auth", "ssh-root-login", "fail2ban-missing", "waf-missing", "ids-rules-stale", "ids-missing",
-        "host-monitor-missing", "egress-dns-observe-only", "egress-ip-observe-only", "firewall-off", "vpn-unused-users", "vpn-endpoint-missing", "connection-temporary", "connection-tunnel-open",
+        "host-monitor-missing", "crowdsec-bouncer-unexpected", "egress-dns-observe-only", "egress-ip-observe-only", "firewall-off", "vpn-unused-users", "vpn-endpoint-missing", "connection-temporary", "connection-tunnel-open",
     };
     private static readonly string[] ConfigurationPrefixes =
         ["exposed-industrial-", "exposed-service-", "exposed-ai-", "guardian-stopped-", "log-unreadable-"];
@@ -137,16 +137,27 @@ public static class PostureChecks
         // Not a configuration-only check: when the attacks stop it stops firing, and that does not mean it was fixed.
         var workedOn = attacks.ByLevel is { } levels ? levels.Targeted + levels.Dangerous
             : attacks.TopAttackers.Count(r => r.Level is ThreatLevels.Targeted or ThreatLevels.Dangerous);
-        if (Active("crowdsec") && workedOn > 0 && !(g.TryGetValue("crowdsec-bouncer", out var bouncer) && bouncer.Installed && bouncer.Mode == "blocking"))
+        g.TryGetValue("crowdsec-bouncer", out var bouncer);
+        if (Active("crowdsec") && workedOn > 0 && !(bouncer is { Installed: true, Mode: "blocking" }))
         {
-            var bouncerInstalled = g.TryGetValue("crowdsec-bouncer", out var b) && b.Installed;
+            var state = bouncer is not { Installed: true } ? "not installed"
+                : bouncer.Managed ? "installed but off" : "installed without the toolkit (yours) and not running";
             findings.Add(new("crowdsec-no-bouncer", nameof(Severity.Low), "network", "CrowdSec recognises attacks but blocks none",
-                $"{workedOn} address(es) worked on this server in the last {period}; CrowdSec's firewall bouncer is " +
-                (bouncerInstalled ? "installed but off" : "not installed") + ": its decisions are not enforced.",
-                "Switch the bouncer on with the catalogue fix crowdsec-enable-bouncer (xrc-remediate): only attacks are blocked, never scans, " +
-                "and the trusted sources, the VPN and the host itself are whitelisted.",
-                bouncerInstalled ? null : "sudo ./install.sh --with crowdsec"));
+                $"{workedOn} address(es) worked on this server in the last {period}; CrowdSec's firewall bouncer is {state}: its decisions are not enforced.",
+                bouncer is { Installed: true, Managed: false }
+                    ? "The bouncer on this server was not installed by the toolkit, which leaves it alone: switch it on yourself, with a whitelist of the addresses you administer from."
+                    : "Switch the bouncer on with the catalogue fix crowdsec-enable-bouncer (xrc-remediate): only attacks are blocked, never scans; " +
+                      "the decisions against the trusted sources, the VPN and the host itself are removed and no new ones are taken; the community blocklist is left out.",
+                bouncer is { Installed: true } ? null : "sudo ./install.sh --with crowdsec"));
         }
+
+        // The toolkit's bouncer running while its mode file says off: nobody approved it (started by hand, or an
+        // undo that did not stop it). It blocks with nothing on trial to bring it back.
+        if (bouncer is { Installed: true, Managed: true, Wanted: "off", Running: true })
+            findings.Add(new("crowdsec-bouncer-unexpected", nameof(Severity.Medium), "network", "CrowdSec's bouncer is blocking without an approval",
+                "The toolkit's mode file says off, but crowdsec-firewall-bouncer is running and blocking.",
+                "If it was not you, stop it: the toolkit switches it on only through the approved fix crowdsec-enable-bouncer, with a check that you can still get in.",
+                "sudo systemctl restart xrcopilotlab-crowdsec-bouncer-apply.service"));
 
         // ---- Exposed services: the VPN is the way to keep reaching them from outside ----
         var vpnOn = Active("wireguard") && vpn is { Up: true };

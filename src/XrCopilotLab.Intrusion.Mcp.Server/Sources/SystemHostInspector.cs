@@ -131,13 +131,17 @@ public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions c
     {
         if (version is null) return new GuardianFacts("crowdsec-bouncer", false, null, null, null, false, null, false, false, null);
         var managed = File.Exists(BouncerMode);
+        if (!managed)
+            // The customer's own bouncer: reported as it is, never judged against a mode file it does not have.
+            return new GuardianFacts("crowdsec-bouncer", true, version, null, active ? "blocking" : "off", false, null, false, false, null, null,
+                "installed without the toolkit: the customer's own, left as it is");
         var wanted = Lines(BouncerMode).Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) == "on";
         var blocked = BouncerBlocked();
         var note = active
             ? (wanted ? "switched on by an approved fix" : "running, though the toolkit's mode file says off") + (blocked is { } n ? $"; {n} address(es) blocked at the last check" : "")
             : wanted ? "the approved fix says on, but the bouncer is not running" : "installed off: the catalogue fix crowdsec-enable-bouncer switches it on";
-        return new GuardianFacts("crowdsec-bouncer", true, version, wanted || active ? active : null, active ? "blocking" : "off", managed, null, false, false, null,
-            Modified(BouncerState), note);
+        return new GuardianFacts("crowdsec-bouncer", true, version, wanted || active ? active : null, active ? "blocking" : "off", true, null, false, false, null,
+            Modified(BouncerState), note, Wanted: wanted ? "on" : "off");
     }
 
     // How many addresses the bouncer held when the apply unit last looked (state.json, written by root, 0644).
@@ -318,6 +322,7 @@ public sealed class SystemHostInspector(LogFileOptions logs, ConnectionOptions c
         try
         {
             var start = new ProcessStartInfo(program) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+            Alerts.AlertOptions.ScrubChildEnvironment(start);
             foreach (var a in args) start.ArgumentList.Add(a);
             using var process = Process.Start(start)!;
             var output = process.StandardOutput.ReadToEndAsync();

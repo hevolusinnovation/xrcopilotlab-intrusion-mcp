@@ -3,9 +3,11 @@
 # CrowdSec only recognises attacks. It is switched on only by an approved fix (xrc-remediate approve
 # crowdsec-enable-bouncer), which writes "on" in the mode file and restarts xrcopilotlab-crowdsec-bouncer-apply.service.
 #
-#   xrc-crowdsec status   the mode, whether the bouncer runs, its firewall rules, how many addresses it blocks
-#   xrc-crowdsec apply    used by xrcopilotlab-crowdsec-bouncer-apply.service: applies the mode file (on: enable and
-#                         start the bouncer, off: stop and disable it), checks the firewall, writes state.json
+#   xrc-crowdsec status     the mode, whether the bouncer runs, its firewall rules, how many addresses it blocks
+#   xrc-crowdsec whitelist  rewrites CrowdSec's whitelist of the trusted addresses (and its allowlist, CrowdSec 1.6.8+)
+#   xrc-crowdsec apply      used by xrcopilotlab-crowdsec-bouncer-apply.service: applies the mode file. on: whitelist
+#                           refreshed, decisions against trusted addresses removed, bouncer enabled and started, its
+#                           rules checked. off: bouncer stopped and disabled, its rules and sets removed. state.json.
 #
 # The mode is NOT changed here: only xrc-remediate does it. An address blocked by mistake: sudo cscli decisions delete --ip <address>
 # Run as root.
@@ -21,8 +23,17 @@ MODE_FILE=$CONF_DIR/bouncer-mode
 STATE_DIR=/var/lib/xrcopilotlab-crowdsec
 STATE_JSON=$STATE_DIR/state.json
 UNIT=crowdsec-firewall-bouncer
+BIN=/opt/xrcopilotlab-intrusion-mcp/XrCopilotLab.Intrusion.Mcp.Server
+WHITELIST=/etc/crowdsec/parsers/s02-enrich/xrcopilotlab-trusted.yaml
+ALLOWLIST=xrcopilotlab-trusted
+SITE_ENV=/etc/xrcopilotlab-intrusion-mcp/site.env
+VPN_ENV=/etc/xrcopilotlab-vpn/vpn.env
+VPN_IFACE=wgxrc
 
 die() { echo "xrc-crowdsec: $*" >&2; exit 1; }
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 
 # The mode file holds "on" or "off"; anything else (or no file) is off: the safe state.
 read_mode() {
@@ -31,9 +42,12 @@ read_mode() {
   if [[ "$m" == on ]]; then echo on; else echo off; fi
 }
 
-# The bouncer's rules: a chain or a rule of its own in the firewall (the name has changed across versions: CROWDSEC_CHAIN,
-# match-set crowdsec-blacklists...), for IPv4.
-rules_present() { iptables -S 2>/dev/null | grep -qi crowdsec; }
+# The bouncer's rules: a chain or a rule of its own in the firewall (the name has changed across versions:
+# CROWDSEC_CHAIN, match-set crowdsec-blacklists...), IPv4 or IPv6; or one of its sets.
+rules_present() {
+  { iptables -S 2>/dev/null || true; ip6tables -S 2>/dev/null || true; } | grep -qi crowdsec && return 0
+  command -v ipset >/dev/null && ipset list -n 2>/dev/null | grep -qi crowdsec
+}
 
 # Addresses in the bouncer's sets right now.
 blocked_count() {
@@ -47,24 +61,116 @@ blocked_count() {
   echo "$total"
 }
 
+# What a stopped bouncer may leave behind (a crash, an old version): its rules in INPUT and elsewhere, its chains
+# (CROWDSEC_CHAIN...), its sets (crowdsec-blacklists*, crowdsec6-blacklists*). Only what carries "crowdsec" in its name.
+remove_rules() {
+  local ipt line chain s
+  for ipt in iptables ip6tables; do
+    command -v "$ipt" >/dev/null || continue
+    # The rules first (they point at the chains and the sets), as iptables -S prints them, -A turned into -D. eval:
+    # iptables -S quotes a comment with spaces, and the rules are root's own firewall, not outside text.
+    while IFS= read -r line; do
+      [[ "$line" == -A* ]] || continue
+      eval "$ipt ${line/#-A/-D}" 2>/dev/null || true
+    done < <("$ipt" -S 2>/dev/null | grep -i crowdsec || true)
+    while IFS= read -r chain; do
+      [[ -n "$chain" ]] || continue
+      "$ipt" -F "$chain" 2>/dev/null || true
+      "$ipt" -X "$chain" 2>/dev/null || true
+    done < <("$ipt" -S 2>/dev/null | sed -n 's/^-N \([^ ]*[Cc][Rr][Oo][Ww][Dd][Ss][Ee][Cc][^ ]*\)$/\1/p' || true)
+  done
+  if command -v ipset >/dev/null; then
+    while IFS= read -r s; do
+      [[ -n "$s" ]] && { ipset destroy "$s" 2>/dev/null || true; }
+    done < <(ipset list -n 2>/dev/null | grep -i crowdsec || true)
+  fi
+}
+
 json_escape() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | cut -c1-300; }
 
 write_state() {
-  local mode="$1" active="$2" rules="$3" blocked="$4" detail="$5" tmp
+  local mode="$1" active="$2" rules="$3" blocked="$4" removed="$5" detail="$6" tmp
   install -d -m 0755 "$STATE_DIR"
   tmp="$(mktemp "$STATE_DIR/.state.XXXXXX")"
-  printf '{"appliedAt":"%s","mode":"%s","active":%s,"rules":%s,"blocked":%s,"detail":"%s"}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$mode" "$active" "$rules" "$blocked" "$(json_escape "$detail")" > "$tmp"
+  printf '{"appliedAt":"%s","mode":"%s","active":%s,"rules":%s,"blocked":%s,"trustedDecisionsRemoved":%s,"detail":"%s"}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$mode" "$active" "$rules" "$blocked" "$removed" "$(json_escape "$detail")" > "$tmp"
   chmod 0644 "$tmp" && mv -f "$tmp" "$STATE_JSON"
 }
 
+# The arguments of the toolkit's binary for the trusted entries (the service's own checks): TRUSTED_SOURCES, the VPN's
+# networks, the networks behind its routers, the addresses its peers connect from right now, loopback.
+whitelist_args() {
+  local args=(crowdsec whitelist --site-env "$SITE_ENV" --vpn-env "$VPN_ENV")
+  if command -v wg >/dev/null && wg show "$VPN_IFACE" endpoints > "$TMP/endpoints" 2>/dev/null; then
+    args+=(--endpoints "$TMP/endpoints")
+  fi
+  printf '%s\n' "${args[@]}"
+}
+
+# Rewrites the whitelist (reloading CrowdSec when it changed) and mirrors it into CrowdSec's allowlist when this CrowdSec
+# has allowlists (1.6.8+): an allowlist also stops decisions the parser never sees (the community's, cscli's).
+cmd_whitelist() {
+  local args=() tmp changed=0 entry
+  [[ -x "$BIN" ]] || die "$BIN not found: whitelist not written"
+  command -v cscli >/dev/null || die "CrowdSec is not installed"
+  mapfile -t args < <(whitelist_args)
+  install -d -m 0755 "$(dirname "$WHITELIST")"
+  tmp="$(mktemp "$(dirname "$WHITELIST")/.xrcopilotlab-trusted.XXXXXX")"
+  if ! "$BIN" "${args[@]}" > "$tmp"; then rm -f "$tmp"; die "the whitelist could not be built: the previous one stays"; fi
+  chmod 0644 "$tmp"
+  if [[ -f "$WHITELIST" ]] && cmp -s "$tmp" "$WHITELIST"; then rm -f "$tmp"; else mv -f "$tmp" "$WHITELIST"; changed=1; fi
+  "$BIN" "${args[@]}" --list > "$TMP/entries" 2>/dev/null || die "the trusted entries could not be listed"
+  if [[ $changed -eq 1 ]]; then
+    echo "crowdsec: whitelist of the trusted addresses written ($WHITELIST)"
+    if systemctl is-active --quiet crowdsec 2>/dev/null; then
+      systemctl reload crowdsec >/dev/null 2>&1 || systemctl restart crowdsec >/dev/null 2>&1 || echo "crowdsec: reload failed: journalctl -u crowdsec" >&2
+    fi
+  fi
+  if cscli allowlists list >/dev/null 2>&1; then
+    # Rebuilt each time, so an address no longer trusted leaves it; the parser's whitelist covers the moment between.
+    cscli allowlists delete "$ALLOWLIST" >/dev/null 2>&1 || true
+    if cscli allowlists create "$ALLOWLIST" -d "Trusted addresses of the XRCopilotLab toolkit (TRUSTED_SOURCES, VPN)" >/dev/null 2>&1; then
+      while IFS= read -r entry; do
+        [[ -n "$entry" ]] || continue
+        cscli allowlists add "$ALLOWLIST" "$entry" >/dev/null 2>&1 || echo "crowdsec: $entry not added to the allowlist" >&2
+      done < "$TMP/entries"
+    else
+      echo "crowdsec: allowlist $ALLOWLIST not created (the whitelist still applies)" >&2
+    fi
+  fi
+  return 0
+}
+
+# Removes the decisions CrowdSec already took against a trusted entry (before the whitelist knew it, or from the
+# community list). Prints how many went.
+remove_trusted_decisions() {
+  local entry out n total=0
+  [[ -f "$TMP/entries" ]] || { echo 0; return; }
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    if [[ "$entry" == */* ]]; then out="$(cscli decisions delete --range "$entry" --contained 2>&1 || true)"
+    else out="$(cscli decisions delete --ip "$entry" 2>&1 || true)"
+    fi
+    n="$(printf '%s' "$out" | grep -oE '[0-9]+ decision' | grep -oE '^[0-9]+' | head -n 1 || true)"
+    [[ "$n" =~ ^[0-9]+$ ]] && total=$(( total + n ))
+  done < "$TMP/entries"
+  echo "$total"
+}
+
 do_apply() {
-  local mode active=false rules=false detail
+  local mode active=false rules=false detail removed=0
   mode="$(read_mode)"
   if [[ "$mode" == on ]]; then
+    # The trusted addresses first: whitelist and allowlist up to date, decisions already taken against them gone.
+    if ! ( cmd_whitelist ); then
+      systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
+      write_state on false false 0 0 "lista bianca non aggiornata: il bouncer resta spento"
+      return 1
+    fi
+    removed="$(remove_trusted_decisions)"
     # A restart, not a start: a configuration rewritten by install.sh takes effect at once.
     if ! systemctl enable "$UNIT" >/dev/null 2>&1 || ! systemctl restart "$UNIT"; then
-      write_state on false false 0 "il bouncer non parte: journalctl -u $UNIT"
+      write_state on false false 0 "$removed" "il bouncer non parte: journalctl -u $UNIT"
       echo "bouncer: on, but $UNIT does not start (journalctl -u $UNIT)" >&2
       return 1
     fi
@@ -79,19 +185,23 @@ do_apply() {
     elif [[ $active == true ]]; then detail="bouncer attivo ma nessuna regola nel firewall dopo 20 secondi"
     else detail="il bouncer si è fermato: journalctl -u $UNIT"
     fi
-    write_state on "$active" "$rules" "$(blocked_count)" "$detail"
+    [[ "$removed" -gt 0 ]] && detail="$detail; tolte $removed decisioni contro indirizzi fidati"
+    write_state on "$active" "$rules" "$(blocked_count)" "$removed" "$detail"
     echo "bouncer: on ($detail)"
     [[ $active == true && $rules == true ]]
   else
     systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
     systemctl is-active --quiet "$UNIT" && active=true
+    # Whatever the bouncer left behind goes too: off means nothing of it in the firewall.
+    if [[ $active == false ]] && rules_present; then remove_rules; fi
     rules_present && rules=true
-    if [[ $active == false ]]; then detail="bouncer spento: CrowdSec riconosce gli attacchi e non blocca"
-    else detail="il bouncer risulta ancora attivo"
+    if [[ $active == false && $rules == false ]]; then detail="bouncer spento, nessuna sua regola nel firewall: CrowdSec riconosce gli attacchi e non blocca"
+    elif [[ $active == true ]]; then detail="il bouncer risulta ancora attivo"
+    else detail="bouncer spento, ma sue regole o suoi set restano nel firewall: vanno tolti a mano (iptables -S | grep -i crowdsec)"
     fi
-    write_state off "$active" "$rules" 0 "$detail"
+    write_state off "$active" "$rules" 0 0 "$detail"
     echo "bouncer: off ($detail)"
-    [[ $active == false ]]
+    [[ $active == false && $rules == false ]]
   fi
 }
 
@@ -107,7 +217,8 @@ cmd_status() {
 }
 
 case "${1:-}" in
-  status) [[ $# -eq 1 ]] || die "usage: xrc-crowdsec status"; cmd_status ;;
-  apply)  [[ $# -eq 1 ]] || die "usage: xrc-crowdsec apply"; do_apply ;;
-  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  status)    [[ $# -eq 1 ]] || die "usage: xrc-crowdsec status"; cmd_status ;;
+  whitelist) [[ $# -eq 1 ]] || die "usage: xrc-crowdsec whitelist"; cmd_whitelist ;;
+  apply)     [[ $# -eq 1 ]] || die "usage: xrc-crowdsec apply"; do_apply ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

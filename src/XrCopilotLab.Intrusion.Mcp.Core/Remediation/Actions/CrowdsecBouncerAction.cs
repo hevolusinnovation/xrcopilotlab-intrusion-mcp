@@ -19,6 +19,7 @@ public sealed class CrowdsecBouncerAction : IRemediationAction
     public const string ApplyUnit = "xrcopilotlab-crowdsec-bouncer-apply.service";
     public const string BouncerUnit = "crowdsec-firewall-bouncer";
     public const string BouncerPackage = "crowdsec-firewall-bouncer-iptables";
+    public const string NftablesPackage = "crowdsec-firewall-bouncer-nftables";
     public const string BouncerConfig = "/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml.local";
     public const string Marker = "Written by xrcopilotlab-intrusion-mcp";
 
@@ -26,12 +27,15 @@ public sealed class CrowdsecBouncerAction : IRemediationAction
 
     public StepResult Precheck(IHostSystem h)
     {
-        var pkg = h.Run("dpkg-query", "-W", "-f=${Status}", BouncerPackage);
-        if (pkg.ExitCode != 0 || !pkg.Output.Contains("install ok installed", StringComparison.Ordinal))
+        // A bouncer the toolkit did not install (no mode file of ours) is the customer's: never taken over.
+        if (h.ReadFile(ModeFile) is not { } mode)
+            return Installed(h, BouncerPackage) || Installed(h, NftablesPackage)
+                ? Fail("bouncer gestito dal cliente: è stato installato senza il toolkit (manca " + ModeFile + "), il toolkit non lo tocca. Accendilo e configuralo tu, con la lista bianca degli indirizzi da cui amministri")
+                : Fail($"{BouncerPackage} non è installato: reinstalla con `sudo ./install.sh --with crowdsec`");
+        if (!Installed(h, BouncerPackage))
             return Fail($"{BouncerPackage} non è installato: reinstalla con `sudo ./install.sh --with crowdsec`");
         if (h.ReadFile(BouncerConfig) is not { } conf || !conf.Contains(Marker, StringComparison.Ordinal))
             return Fail($"{BouncerConfig} non è quello scritto dal toolkit: reinstalla con `sudo ./install.sh --with crowdsec`");
-        if (h.ReadFile(ModeFile) is not { } mode) return Fail($"{ModeFile} non trovato: il bouncer non è stato installato dal toolkit");
         if (mode.Trim() != "off") return Fail($"{ModeFile} non contiene «off» (trovato: «{mode.Trim()}»): il bouncer è già acceso o il file va controllato a mano");
 
         if (h.ReadFile(CrowdsecWhitelist.FilePath) is not { } whitelist || !whitelist.Contains("name: " + CrowdsecWhitelist.Name, StringComparison.Ordinal))
@@ -40,6 +44,10 @@ public sealed class CrowdsecBouncerAction : IRemediationAction
         if (CrowdsecWhitelist.Missing(site, whitelist) is { Count: > 0 } missing)
             return Fail($"la lista bianca di CrowdSec non contiene {string.Join(", ", missing)} (TRUSTED_SOURCES): reinstalla con `sudo ./install.sh` per riscriverla, poi riprova");
 
+        // Nothing says where the administrators work from: the bouncer could drop them with nothing to stop it.
+        if (CrowdsecWhitelist.TrustedFromSiteEnv(site).Count == 0 && h.ReadFile(CrowdsecWhitelist.VpnEnv) is null)
+            return Fail("nessun indirizzo fidato (TRUSTED_SOURCES vuoto) e nessuna VPN: il bouncer potrebbe bloccare anche te. " +
+                        "Reinstalla con `sudo TRUSTED_SOURCES=\"<il tuo IP pubblico>\" ./install.sh`, poi riprova");
         if (!Active(h, "crowdsec")) return Fail("CrowdSec non risulta attivo: il bouncer non avrebbe decisioni da applicare");
         if (Active(h, BouncerUnit)) return Fail($"{BouncerUnit} è già attivo ma {ModeFile} dice «off»: va controllato a mano");
         var trusted = CrowdsecWhitelist.TrustedFromSiteEnv(site).Count;
@@ -92,9 +100,32 @@ public sealed class CrowdsecBouncerAction : IRemediationAction
             note = restore.Ok ? "nessuna copia da ripristinare, «off» imposto" : $"«off» imposto ({restore.Detail})";
         }
         var restart = Systemctl(h, "restart", ApplyUnit);
-        return restart.ExitCode == 0
-            ? Ok($"{ModeFile} = off, {ApplyUnit} riavviato; {note}")
-            : Fail($"{ModeFile} rimesso su «off», ma {ApplyUnit} non riparte: {Short(restart.Output)}");
+        if (restart.ExitCode != 0) return Fail($"{ModeFile} rimesso su «off», ma {ApplyUnit} non riparte: {Short(restart.Output)}");
+        // Off means off: the bouncer stopped and none of its rules left in the firewall, as the unit found them.
+        var state = ReadState(h, out var problem);
+        if (state is null) return Fail($"{ModeFile} = off, ma {problem}: controlla con `sudo xrc-crowdsec status`");
+        var (m, active, rules) = state.Value;
+        if (m != "off" || active || rules)
+            return Fail($"{ModeFile} = off, ma {StateFile} riporta modalità «{m}», bouncer {(active ? "attivo" : "fermo")}, regole {(rules ? "ancora nel firewall" : "tolte")}: controlla con `sudo xrc-crowdsec status`");
+        return Ok($"{ModeFile} = off, bouncer fermo e regole tolte dal firewall; {note}");
+    }
+
+    private static bool Installed(IHostSystem h, string package) =>
+        h.Run("dpkg-query", "-W", "-f=${Status}", package) is { ExitCode: 0 } r && r.Output.Contains("install ok installed", StringComparison.Ordinal);
+
+    private static (string? Mode, bool Active, bool Rules)? ReadState(IHostSystem h, out string? problem)
+    {
+        problem = null;
+        if (h.ReadFile(StateFile) is not { } text) { problem = $"{StateFile} non trovato"; return null; }
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                return (Str(doc.RootElement, "mode"), Bool(doc.RootElement, "active"), Bool(doc.RootElement, "rules"));
+            problem = $"{StateFile} non è un oggetto JSON";
+        }
+        catch (JsonException) { problem = $"{StateFile} non è un JSON valido"; }
+        return null;
     }
 
     private static string? Str(JsonElement e, string name) =>

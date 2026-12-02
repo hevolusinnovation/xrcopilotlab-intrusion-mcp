@@ -18,8 +18,12 @@ public class CrowdsecBouncerActionTests
     private readonly FakeHostSystem _h = new();
     private static IRemediationAction Action => RemediationActions.All["crowdsec-enable-bouncer"];
 
-    private void Ready(params string[] trusted)
+    private void Ready(params string[] trusted) => Ready(true, trusted);
+
+    private void Ready(bool vpn, params string[] trusted)
     {
+        if (vpn) _h.Files[CrowdsecWhitelist.VpnEnv] = "WG_SUBNET=10.88.0.0/24\n";
+        else _h.Files.Remove(CrowdsecWhitelist.VpnEnv);
         _h.Commands[Pkg] = new CommandResult(0, "install ok installed");
         _h.Commands["systemctl is-active crowdsec"] = new CommandResult(0, "active\n");
         _h.Commands["systemctl is-active crowdsec-firewall-bouncer"] = new CommandResult(3, "inactive\n");
@@ -50,6 +54,33 @@ public class CrowdsecBouncerActionTests
         Assert.True(Action.Precheck(_h).Ok);
         _h.Files.Remove(CrowdsecWhitelist.FilePath);
         Assert.Contains("lista bianca", Action.Precheck(_h).Detail);
+    }
+
+    [Fact]
+    public void Precheck_refuses_when_nothing_says_where_the_administrators_work_from()
+    {
+        Ready(vpn: false);
+        var r = Action.Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains("nessun indirizzo fidato", r.Detail);
+        Assert.Contains("TRUSTED_SOURCES", r.Detail);
+
+        Ready(false, "203.0.113.10"); // a trusted source alone is enough
+        Assert.True(Action.Precheck(_h).Ok);
+    }
+
+    [Theory]
+    [InlineData("crowdsec-firewall-bouncer-iptables")]
+    [InlineData("crowdsec-firewall-bouncer-nftables")]
+    public void Precheck_never_takes_over_a_bouncer_the_customer_installed(string package)
+    {
+        Ready("203.0.113.10");
+        _h.Commands[Pkg] = new CommandResult(1, "");
+        _h.Commands["dpkg-query -W -f=${Status} " + package] = new CommandResult(0, "install ok installed");
+        _h.Files.Remove(Mode); // no mode file of the toolkit's
+        var r = Action.Precheck(_h);
+        Assert.False(r.Ok);
+        Assert.Contains("bouncer gestito dal cliente", r.Detail);
     }
 
     [Fact]
@@ -135,6 +166,7 @@ public class CrowdsecBouncerActionTests
         Ready("203.0.113.10");
         Assert.True(Action.Apply(_h, Backup).Ok);
         _h.Ran.Clear();
+        _h.Files[State] = StateJson("off", false, false);
         Assert.True(Action.Rollback(_h, Backup).Ok);
         Assert.Equal("off\n", _h.Files[Mode]);
         Assert.Contains("systemctl restart " + Unit, _h.Ran);
@@ -143,6 +175,7 @@ public class CrowdsecBouncerActionTests
     [Fact]
     public void Rollback_without_a_copy_or_after_a_hand_edit_forces_off()
     {
+        _h.Files[State] = StateJson("off", false, false);
         _h.Files[Mode] = "on\n";
         var r = Action.Rollback(_h, Backup);
         Assert.True(r.Ok);
@@ -150,11 +183,31 @@ public class CrowdsecBouncerActionTests
 
         Ready("203.0.113.10");
         Assert.True(Action.Apply(_h, Backup).Ok);
+        _h.Files[State] = StateJson("off", false, false);
         _h.Files[Mode] = "on # edited\n";
         r = Action.Rollback(_h, Backup);
         Assert.True(r.Ok);
         Assert.Contains("a mano", r.Detail);
         Assert.Equal("off\n", _h.Files[Mode]);
+    }
+
+    [Fact]
+    public void Rollback_fails_unless_the_unit_found_the_bouncer_stopped_and_its_rules_gone()
+    {
+        Ready("203.0.113.10");
+        Assert.True(Action.Apply(_h, Backup).Ok);
+        _h.Files[State] = StateJson("on", true, true); // stale: the unit never ran
+        Assert.False(Action.Rollback(_h, Backup).Ok);
+
+        _h.Files[State] = StateJson("off", false, true); // stopped, but its rules are still in the firewall
+        var r = Action.Rollback(_h, Backup);
+        Assert.False(r.Ok);
+        Assert.Contains("ancora nel firewall", r.Detail);
+
+        _h.Files.Remove(State);
+        Assert.False(Action.Rollback(_h, Backup).Ok);
+        _h.Files[State] = StateJson("off", false, false);
+        Assert.True(Action.Rollback(_h, Backup).Ok);
     }
 
     [Fact]
@@ -177,6 +230,12 @@ public class CrowdsecBouncerActionTests
         Assert.Contains($"echo off | sudo tee {Mode}", e.UndoExplanation);
         Assert.Contains("cscli decisions delete --ip", e.UndoExplanation);
         Assert.Contains("TRUSTED_SOURCES", e.Explanation);
+        // What the whitelist really does: old decisions removed, no new ones, the community list left out. Not "never".
+        Assert.Contains("vengono tolte, e non ne nascono di nuove", e.Explanation);
+        Assert.Contains("La lista della community è esclusa", e.Explanation);
+        Assert.DoesNotContain("mai bloccati", e.Explanation);
+        Assert.Contains("dall'indirizzo da cui lavori", e.ConfirmInstruction);
+        Assert.Contains("console del provider", e.ConfirmInstruction);
         Assert.Contains("sudo xrc-remediate confirm {id}", e.ConfirmInstruction);
     }
 }

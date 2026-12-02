@@ -71,6 +71,41 @@ public sealed class CrowdsecTests
     }
 
     [Fact]
+    public void Router_lans_and_peer_endpoints_are_read_from_xrc_vpn_and_wg()
+    {
+        Assert.Equal(["192.168.10.0/24", "192.168.20.0/24"],
+            CrowdsecWhitelist.PeersLan(["NAME=sede", "KIND=router", "LAN=192.168.10.0/24,192.168.20.0/24", "KEY=x"]));
+        Assert.Empty(CrowdsecWhitelist.PeersLan(["NAME=telefono", "LAN="]));
+        Assert.Equal(["203.0.113.7", "2001:db8::7"], CrowdsecWhitelist.Endpoints(
+            ["aGVsbG8=\t203.0.113.7:51820", "d29ybGQ=\t[2001:db8::7]:4500", "Zm9v\t(none)", "garbage"]));
+    }
+
+    [Fact]
+    public void Command_adds_router_lans_and_endpoints_and_lists_entries_one_per_line()
+    {
+        var dir = Directory.CreateTempSubdirectory("xrc-crowdsec-");
+        try
+        {
+            var site = Path.Combine(dir.FullName, "site.env");
+            var vpn = Path.Combine(dir.FullName, "vpn.env");
+            var peers = Directory.CreateDirectory(Path.Combine(dir.FullName, "peers")).FullName;
+            var endpoints = Path.Combine(dir.FullName, "endpoints");
+            File.WriteAllLines(site, ["Site__TrustedSources__0=203.0.113.10"]);
+            File.WriteAllLines(vpn, ["WG_SUBNET=10.88.0.0/24"]);
+            File.WriteAllLines(Path.Combine(peers, "sede-ufficio"), ["KIND=router", "LAN=192.168.10.0/24"]);
+            File.WriteAllLines(endpoints, ["a2V5\t198.51.100.20:51820"]);
+            var output = new StringWriter();
+
+            Assert.Equal(0, CrowdsecCommand.Run(["whitelist", "--site-env", site, "--vpn-env", vpn, "--peers-dir", peers, "--endpoints", endpoints, "--list"],
+                output, TextWriter.Null));
+
+            Assert.Equal(["127.0.0.0/8", "::1", "203.0.113.10", "10.88.0.0/24", "192.168.10.0/24", "198.51.100.20"],
+                output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
     public void Command_prints_the_whitelist_from_the_files_and_names_what_it_left_out()
     {
         var dir = Directory.CreateTempSubdirectory("xrc-crowdsec-");
@@ -128,7 +163,7 @@ public sealed class CrowdsecTests
     [Fact]
     public void Install_writes_the_mode_only_when_missing_and_only_as_off()
     {
-        var body = Function("guardian_crowdsec");
+        var body = Function("crowdsec_bouncer_install");
         var writes = body.Split('\n').Where(l => Regex.IsMatch(l, @">>?\s*""?\$CROWDSEC_CONF/bouncer-mode")).ToList();
         var write = Assert.Single(writes);
         Assert.Matches(@"\[\[ -f ""\$CROWDSEC_CONF/bouncer-mode"" \]\] \|\| printf 'off\\n' >", write);
@@ -138,12 +173,93 @@ public sealed class CrowdsecTests
     [Fact]
     public void Reinstall_never_turns_an_approved_bouncer_off()
     {
-        var body = Function("guardian_crowdsec");
+        var body = Function("crowdsec_bouncer_install");
         var check = body.IndexOf("!= on ]]", StringComparison.Ordinal);
         var disable = body.IndexOf("systemctl disable --now \"$CROWDSEC_BOUNCER_UNIT\"", StringComparison.Ordinal);
         var kept = body.IndexOf("is on (an approved fix): kept", StringComparison.Ordinal);
         Assert.True(check >= 0 && disable > check && kept > disable, "the bouncer is disabled only when the mode is not on");
         Assert.Single(Regex.Matches(Guardians, @"systemctl disable --now ""\$CROWDSEC_BOUNCER_UNIT"""));
+    }
+
+    [Fact]
+    public void The_package_never_starts_the_bouncer_with_its_default_configuration()
+    {
+        var body = Function("crowdsec_bouncer_install");
+        int At(string text)
+        {
+            var i = body.IndexOf(text, StringComparison.Ordinal);
+            Assert.True(i >= 0, text + " not found");
+            return i;
+        }
+        var mode = At("printf 'off\\n' > \"$CROWDSEC_CONF/bouncer-mode\"");
+        var config = At("crowdsec_bouncer_config \"$community\"");
+        var mask = At("systemctl mask \"$CROWDSEC_BOUNCER_UNIT\"");
+        var install = At("apt_install_without_systemctl \"$CROWDSEC_BOUNCER_PKG\"");
+        var failed = At("left masked and off");
+        var unmask = At("systemctl unmask \"$CROWDSEC_BOUNCER_UNIT\"");
+        var disable = At("systemctl disable --now \"$CROWDSEC_BOUNCER_UNIT\"");
+        Assert.True(mode < config && config < mask && mask < install && install < failed && failed < unmask && unmask < disable,
+            "mode file and settings first, then masked, installed with no systemctl, off; a failed install returns still masked");
+        // The no-op systemctl is put back whatever the install did.
+        var swap = Function("apt_install_without_systemctl");
+        Assert.Contains("apt_install \"$@\" || rc=$?", swap);
+        Assert.Contains("mv -f \"$saved\" \"$sc\"", swap);
+    }
+
+    [Fact]
+    public void A_bouncer_the_customer_installed_is_left_alone()
+    {
+        var body = Function("guardian_crowdsec");
+        Assert.Contains("[[ ! -f \"$CROWDSEC_CONF/bouncer-mode\" ]] && { installed \"$CROWDSEC_BOUNCER_PKG\" || installed \"$CROWDSEC_BOUNCER_NFT\"; }", body);
+        var customer = body.IndexOf("if [[ $customer -eq 1 ]]", StringComparison.Ordinal);
+        var ours = body.IndexOf("crowdsec_bouncer_install || return 1", StringComparison.Ordinal);
+        Assert.True(customer > 0 && ours > customer);
+        Assert.Contains("return 0", body[customer..ours]);
+        // Nor started or stopped at the end of the install, nor an iptables bouncer added next to an nftables one.
+        Assert.Contains("[[ -f \"$CROWDSEC_CONF/bouncer-mode\" ]] || continue", Guardians);
+        Assert.Contains("installed \"$CROWDSEC_BOUNCER_NFT\" && ! installed \"$CROWDSEC_BOUNCER_PKG\"", Function("crowdsec_bouncer_install"));
+    }
+
+    [Fact]
+    public void The_community_blocklist_is_off_unless_asked()
+    {
+        var body = Function("crowdsec_bouncer_install");
+        Assert.Contains("[[ \"$community\" == on ]] || community=off", body);
+        Assert.Contains("off (default) or on", Guardians);
+    }
+
+    [Fact]
+    public void Switching_on_refreshes_the_trusted_addresses_and_removes_old_decisions_first()
+    {
+        var apply = ScriptFunction("do_apply");
+        var whitelist = apply.IndexOf("cmd_whitelist", StringComparison.Ordinal);
+        var removed = apply.IndexOf("remove_trusted_decisions", StringComparison.Ordinal);
+        var enable = apply.IndexOf("systemctl enable \"$UNIT\"", StringComparison.Ordinal);
+        Assert.True(whitelist > 0 && removed > whitelist && enable > removed);
+        var remove = ScriptFunction("remove_trusted_decisions");
+        Assert.Contains("cscli decisions delete --range \"$entry\" --contained", remove);
+        Assert.Contains("cscli decisions delete --ip \"$entry\"", remove);
+        Assert.Contains("\"trustedDecisionsRemoved\":%s", Script);
+        var wl = ScriptFunction("cmd_whitelist");
+        Assert.Contains("cscli allowlists list", wl);
+        Assert.Contains("cscli allowlists create \"$ALLOWLIST\"", wl);
+        Assert.Contains("ALLOWLIST=xrcopilotlab-trusted", Script);
+        Assert.Contains("wg show \"$VPN_IFACE\" endpoints", ScriptFunction("whitelist_args"));
+    }
+
+    [Fact]
+    public void Switching_off_leaves_nothing_of_the_bouncer_in_the_firewall()
+    {
+        var apply = ScriptFunction("do_apply");
+        var off = apply[apply.IndexOf("else\n    systemctl disable --now", StringComparison.Ordinal)..];
+        Assert.Contains("rules_present; then remove_rules; fi", off);
+        Assert.Contains("[[ $active == false && $rules == false ]]", off);
+        var remove = ScriptFunction("remove_rules");
+        Assert.Contains("for ipt in iptables ip6tables", remove);
+        Assert.Contains("${line/#-A/-D}", remove);
+        Assert.Contains("\"$ipt\" -X \"$chain\"", remove);
+        Assert.Contains("ipset destroy \"$s\"", remove);
+        Assert.Contains("ip6tables -S", ScriptFunction("rules_present"));
     }
 
     [Fact]
@@ -162,6 +278,7 @@ public sealed class CrowdsecTests
         var unit = Guardians[start..Guardians.IndexOf("\nUNIT\n", start, StringComparison.Ordinal)];
         Assert.Contains("Type=oneshot", unit);
         Assert.Contains("ExecStart=/usr/local/sbin/xrc-crowdsec apply", unit);
+        Assert.Contains("ReadWritePaths=$CROWDSEC_STATE -/etc/crowdsec -/var/lib/crowdsec ", unit);
         Assert.DoesNotContain("PrivateNetwork", unit);
         Assert.DoesNotContain("[Install]", unit);
         Assert.Contains("managed_record /etc/systemd/system/xrcopilotlab-crowdsec-bouncer-apply.service", Guardians);
@@ -180,12 +297,13 @@ public sealed class CrowdsecTests
     {
         var trusted = Install.IndexOf("grep -v '^Site__TrustedSources__'", StringComparison.Ordinal);
         var copy = Install.IndexOf("cp -r --remove-destination \"$HERE/bin/.\" \"$APP_DIR/\"", StringComparison.Ordinal);
-        var whitelist = Install.IndexOf("crowdsec_whitelist \"$APP_DIR/XrCopilotLab.Intrusion.Mcp.Server\"", StringComparison.Ordinal);
+        var whitelist = Install.IndexOf("crowdsec_whitelist || true", StringComparison.Ordinal);
         Assert.True(trusted > 0 && copy > 0 && whitelist > trusted && whitelist > copy);
-        var body = Function("crowdsec_whitelist");
-        Assert.Contains("crowdsec whitelist --site-env \"$ETC_DIR/site.env\" --vpn-env \"$VPN_DIR/vpn.env\"", body);
-        Assert.Contains("CROWDSEC_WHITELIST=" + CrowdsecWhitelist.FilePath, Guardians);
-        Assert.Contains("systemctl reload crowdsec", body);
+        Assert.Contains("\"$HERE/xrc-crowdsec\" whitelist", Function("crowdsec_whitelist"));
+        Assert.Contains("BIN=/opt/xrcopilotlab-intrusion-mcp/XrCopilotLab.Intrusion.Mcp.Server", Script);
+        Assert.Contains("crowdsec whitelist --site-env \"$SITE_ENV\" --vpn-env \"$VPN_ENV\"", ScriptFunction("whitelist_args"));
+        Assert.Contains("WHITELIST=" + CrowdsecWhitelist.FilePath, Script);
+        Assert.Contains("systemctl reload crowdsec", ScriptFunction("cmd_whitelist"));
     }
 
     [Fact]
@@ -213,6 +331,14 @@ public sealed class CrowdsecTests
         var start = Array.IndexOf(lines, $"  {name}:");
         if (start < 0) return [];
         return lines.Skip(start + 1).TakeWhile(l => l.StartsWith("    - ", StringComparison.Ordinal)).Select(l => l[6..].Trim('"')).ToList();
+    }
+
+    private static string ScriptFunction(string name)
+    {
+        var start = Script.IndexOf(name + "() {", StringComparison.Ordinal);
+        Assert.True(start >= 0, name + " not found in xrc-crowdsec");
+        var end = Script.IndexOf("\n}\n", start, StringComparison.Ordinal);
+        return Script[start..end];
     }
 
     private static string Function(string name)

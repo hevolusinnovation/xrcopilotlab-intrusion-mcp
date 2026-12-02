@@ -81,6 +81,30 @@ public class PostureTests
     }
 
     [Fact]
+    public void A_customer_bouncer_that_is_off_is_theirs_to_switch_on()
+    {
+        var theirs = new GuardianFacts("crowdsec-bouncer", true, "0.0.31", null, "off", false, null, false, false, null);
+        var f = Assert.Single(PostureChecks.Evaluate(Facts([.. AllGood, theirs]), Quiet() with { ByLevel = new LevelCounts(0, 1, 0) }));
+        Assert.Equal("crowdsec-no-bouncer", f.Id);
+        Assert.Contains("without the toolkit", f.Evidence);
+        Assert.Contains("switch it on yourself", f.Recommendation);
+        Assert.Null(f.Fix);
+    }
+
+    [Fact]
+    public void The_toolkit_bouncer_running_without_an_approval_is_a_medium_finding()
+    {
+        var running = new GuardianFacts("crowdsec-bouncer", true, "0.0.31", true, "blocking", true, null, false, false, null, Wanted: "off");
+        var f = Assert.Single(PostureChecks.Evaluate(Facts([.. AllGood, running]), Quiet()));
+        Assert.Equal(("crowdsec-bouncer-unexpected", nameof(Severity.Medium), "network"), (f.Id, f.Severity, f.Area));
+        Assert.Equal("sudo systemctl restart xrcopilotlab-crowdsec-bouncer-apply.service", f.Fix);
+        Assert.True(PostureChecks.ReadsConfiguration(f.Id));
+
+        Assert.Empty(PostureChecks.Evaluate(Facts([.. AllGood, running with { Wanted = "on" }]), Quiet()));
+        Assert.Empty(PostureChecks.Evaluate(Facts([.. AllGood, running with { Managed = false, Wanted = null }]), Quiet()));
+    }
+
+    [Fact]
     public void A_bouncer_off_on_purpose_is_not_a_stopped_guardian_but_one_that_should_run_is()
     {
         var off = new GuardianFacts("crowdsec-bouncer", true, "0.0.31", null, "off", true, null, false, false, null);

@@ -37,10 +37,11 @@
 #                   addresses or CIDR networks (TRUSTED_SOURCES="203.0.113.10 10.88.0.0/24 192.168.10.0/24"). Never
 #                   attackers, never on the map: their activity is shown apart as administration. TRUSTED_SOURCES=none
 #                   forgets them. With CrowdSec installed they are also its whitelist
-#                   (/etc/crowdsec/parsers/s02-enrich/xrcopilotlab-trusted.yaml, with the VPN's networks and loopback):
-#                   neither CrowdSec nor its bouncer ever decides against them.
+#                   (/etc/crowdsec/parsers/s02-enrich/xrcopilotlab-trusted.yaml, with the VPN's networks, the networks
+#                   behind its routers and loopback; also an allowlist on CrowdSec 1.6.8+): CrowdSec takes no new
+#                   decision against them, and switching the bouncer on removes the ones it had already taken.
 #   CROWDSEC_BOUNCER_COMMUNITY
-#                   on (default) or off, with --with crowdsec: whether CrowdSec's firewall bouncer, once switched on by
+#                   off (default) or on, with --with crowdsec: whether CrowdSec's firewall bouncer, once switched on by
 #                   an approved fix (xrc-remediate approve, crowdsec-enable-bouncer), also blocks the community blocklist
 #   Each is kept by later runs that do not give it.
 # Alerts on the phone (Telegram) for a new dangerous address, a COMPROMISED server or a new incident: off until
@@ -256,8 +257,8 @@ if [[ -n "${TRUSTED_SOURCES:-}" ]]; then
 fi
 [[ -f "$ETC_DIR/site.env" ]] && echo "site settings: $ETC_DIR/site.env"
 # CrowdSec's whitelist follows the trusted sources just written (and the VPN's networks): rewritten on every run where
-# CrowdSec is installed, by the program just installed, with the service's own checks.
-crowdsec_whitelist "$APP_DIR/XrCopilotLab.Intrusion.Mcp.Server" || true
+# CrowdSec is installed, by the program just installed (xrc-crowdsec whitelist), with the service's own checks.
+crowdsec_whitelist || true
 
 [[ $DASHBOARD -eq 1 ]] && dashboard_setup
 

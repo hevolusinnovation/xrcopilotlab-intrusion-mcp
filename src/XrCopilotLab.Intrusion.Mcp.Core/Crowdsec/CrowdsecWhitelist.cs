@@ -45,6 +45,55 @@ public static class CrowdsecWhitelist
         return result;
     }
 
+    /// <summary>The internal networks behind the VPN's routers: the <c>LAN=</c> lines of xrc-vpn's peer files
+    /// (comma or space separated; empty for a phone or a laptop).</summary>
+    public static IReadOnlyList<string> PeersLan(IEnumerable<string> peerFileLines) =>
+        peerFileLines.Select(l => l.Trim())
+            .Where(l => l.StartsWith("LAN=", StringComparison.Ordinal))
+            .SelectMany(l => l[4..].Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .ToList();
+
+    /// <summary>
+    /// The addresses the VPN's peers connect from right now, from <c>wg show wgxrc endpoints</c> (<c>key TAB
+    /// 203.0.113.7:51820</c>, <c>key TAB [2001:db8::7]:51820</c>, <c>key TAB (none)</c>): the office's public IP, a
+    /// phone's current one. Without the port.
+    /// </summary>
+    public static IReadOnlyList<string> Endpoints(IEnumerable<string> wgShowLines)
+    {
+        var result = new List<string>();
+        foreach (var line in wgShowLines)
+        {
+            var parts = line.Split(['\t', ' '], StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2) continue;
+            var endpoint = parts[^1];
+            if (endpoint.StartsWith('['))
+            {
+                var close = endpoint.IndexOf(']');
+                if (close > 1) result.Add(endpoint[1..close]);
+            }
+            else if (endpoint.LastIndexOf(':') is var colon and > 0 && endpoint.Count(c => c == ':') == 1)
+                result.Add(endpoint[..colon]);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The entries as one text each (an address alone, a network as CIDR), loopback first, checked and without
+    /// duplicates: what the whitelist holds, for CrowdSec's allowlist and for removing old decisions against them.
+    /// </summary>
+    public static IReadOnlyList<string> Entries(IEnumerable<string> trusted, IEnumerable<string> vpn, out IReadOnlyList<string> skipped)
+    {
+        var bad = new List<string>();
+        var networks = new List<IPNetwork>();
+        foreach (var entry in Loopback.Concat(trusted).Concat(vpn))
+        {
+            if (TrustedNetworks.TryParseEntry(entry, out var n)) { if (!networks.Contains(n)) networks.Add(n); }
+            else bad.Add(entry);
+        }
+        skipped = bad;
+        return networks.Select(EntryText).ToList();
+    }
+
     /// <summary>How an entry is written in the file: a single address as itself, a network as CIDR.</summary>
     public static string EntryText(IPNetwork network) =>
         network.PrefixLength == (network.BaseAddress.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128)

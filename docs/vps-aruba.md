@@ -384,8 +384,10 @@ poter raggiungere Quad9 sulla porta 853 (TLS): se `xrc-egress status` dice che �
 
 CrowdSec riconosce attacchi che fail2ban non vede (per esempio chi prova le password SSH una volta ogni qualche minuto,
 per ore), ma da solo non blocca niente. L'installazione mette anche il suo **bouncer** (il pezzo che blocca nel
-firewall), **spento**. Gli indirizzi di `TRUSTED_SOURCES` (passo 4), la rete della VPN e il server stesso sono in una
-lista bianca: CrowdSec non decide mai contro di loro. Le semplici scansioni non vengono mai bloccate.
+firewall), **spento**. Gli indirizzi di `TRUSTED_SOURCES` (passo 4), la rete della VPN, le reti dietro i FRITZ!Box, gli
+indirizzi da cui si collegano adesso e il server stesso sono in una lista bianca: CrowdSec non prende nuove decisioni
+contro di loro, e quando il bouncer si accende quelle già prese vengono tolte. Le semplici scansioni non vengono mai
+bloccate, e la lista della community è esclusa. Se un bouncer l'avevate già installato voi, il toolkit non lo tocca.
 
 Quando la pagina segnala «CrowdSec riconosce gli attacchi ma non ne blocca nessuno», un agente può proporre la
 correzione `crowdsec-enable-bouncer` (passo 12). Per accenderlo:
@@ -393,14 +395,16 @@ correzione `crowdsec-enable-bouncer` (passo 12). Per accenderlo:
 ```bash
 sudo xrc-remediate status
 sudo xrc-remediate approve <id>      # resta in prova 10 minuti
-# da una NUOVA sessione SSH (non quella aperta) e aprendo la pagina di monitoraggio, poi:
+# da una NUOVA sessione SSH (non quella aperta), dall'indirizzo da cui lavorate di solito,
+# e aprendo la pagina di monitoraggio, poi:
 sudo xrc-remediate confirm <id>
 sudo xrc-crowdsec status             # acceso, regole nel firewall, quanti indirizzi blocca
 ```
 
-Per non usare la lista della community di CrowdSec (solo le decisioni di questo server), installate con
-`CROWDSEC_BOUNCER_COMMUNITY=off`. Un indirizzo bloccato per errore: `sudo cscli decisions delete --ip <indirizzo>`.
-Per spegnerlo: `sudo xrc-remediate undo <id>`. Un aggiornamento del pacchetto non lo spegne.
+Per bloccare anche la lista della community di CrowdSec, installate con `CROWDSEC_BOUNCER_COMMUNITY=on`. Dopo la
+conferma un blocco sbagliato non torna indietro da solo: se un giorno restate fuori, entrate dalla **console web del
+pannello Aruba** e lanciate `sudo cscli decisions delete --ip <il vostro indirizzo>`. Per spegnerlo:
+`sudo xrc-remediate undo <id>` (toglie anche le sue regole dal firewall). Un aggiornamento del pacchetto non lo spegne.
 
 ## 15. Avvisi sul telefono (Telegram, facoltativo)
 
@@ -412,11 +416,12 @@ Un messaggio Telegram quando compare un indirizzo **pericoloso**, quando il serv
 2. Sul VPS:
 
    ```bash
-   sudo xrc-alerts telegram     # chiede il token (non si vede mentre lo incollate), poi vi chiede di scrivere al bot
+   sudo xrc-alerts telegram     # chiede il token (non si vede mentre lo incollate), poi mostra un codice
    ```
 
-   Aprite il bot su Telegram e mandategli un messaggio qualsiasi: il comando trova la vostra chat, vi chiede se il nome
-   è il vostro, salva, riavvia il servizio e manda un **messaggio di prova**.
+   Aprite il bot su Telegram e mandategli **esattamente il codice** mostrato (per esempio `xrc-1a2b3c4d`): il comando
+   trova la vostra chat, vi chiede se nome e nome utente sono i vostri, salva, riavvia il servizio e manda un
+   **messaggio di prova**.
 3. Facoltativo: `sudo xrc-alerts page https://10.88.0.1:8471` aggiunge il link della pagina a ogni messaggio;
    `sudo xrc-alerts language en` li manda in inglese.
 
