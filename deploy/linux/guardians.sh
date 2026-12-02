@@ -407,9 +407,16 @@ guardian_modsecurity() {
   fi
 
   install -d -m 0755 "$MODSEC_DIR"
+  # Blocking is switched on only by an approved fix (xrc-remediate, waf-enable-blocking): a reinstall or an upgrade keeps
+  # it on. Rewriting DetectionOnly here undid an approved, verified fix on a real server.
+  local engine=DetectionOnly
+  if [[ -f "$MODSEC_DIR/main.conf" ]] && grep -qiE '^[[:space:]]*SecRuleEngine[[:space:]]+On[[:space:]]*$' "$MODSEC_DIR/main.conf"; then
+    engine=On
+    echo "modsecurity: blocking is on (an approved fix): kept"
+  fi
   # Our own main file: Ubuntu's modsecurity.conf keeps response bodies, audits only 4xx/5xx answers (in detection only
   # an attack is answered 200: it would never be written) and turns on the status engine.
-  cat > "$MODSEC_DIR/main.conf" <<'CONF'
+  cat > "$MODSEC_DIR/main.conf.new" <<'CONF'
 # Written by xrcopilotlab-intrusion-mcp (install.sh --with modsecurity). Detection only: nothing is blocked.
 SecRuleEngine DetectionOnly
 SecRequestBodyAccess On
@@ -445,6 +452,12 @@ Include /etc/modsecurity/xrcopilotlab/ai.conf
 Include /usr/share/modsecurity-crs/rules/*.conf
 Include /etc/modsecurity/crs/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf
 CONF
+  if [[ "$engine" == On ]]; then
+    sed -e 's/^SecRuleEngine DetectionOnly$/SecRuleEngine On/' \
+      -e 's/^\(# Written by xrcopilotlab-intrusion-mcp (install.sh --with modsecurity)\)\. Detection only: nothing is blocked\./\1. Blocking: switched on by an approved fix (xrc-remediate)./' \
+      "$MODSEC_DIR/main.conf.new" > "$MODSEC_DIR/main.conf.on" && mv -f "$MODSEC_DIR/main.conf.on" "$MODSEC_DIR/main.conf.new"
+  fi
+  mv -f "$MODSEC_DIR/main.conf.new" "$MODSEC_DIR/main.conf"
 
   # Text written for an AI, in what is sent to the site: a chatbot's message, a form a model will summarise, a query
   # string. The same rules the toolkit applies to the logs (UntrustedText), minus "a message to the AI", which is what
