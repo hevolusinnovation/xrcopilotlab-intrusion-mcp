@@ -32,6 +32,10 @@ public static class GeoDatabaseLoader
     {
         var places = LoadPlaces(options, logger);
         var owners = LoadOwners(AsnPath(options, logger), logger);
+        // Reading millions of CSV rows leaves gigabytes of short-lived strings behind; the runtime would keep that memory
+        // as its own for later. Once, at startup: collect and give it back to the system, so a small VPS keeps it.
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
         return owners is null ? places : new OwnerAwareGeo(places, owners, DbIpAttribution);
     }
 
@@ -61,13 +65,15 @@ public static class GeoDatabaseLoader
             logger.LogWarning("ASN database {Path} not found: running without the networks' owners", path);
             return null;
         }
-        var rows = new List<(UInt128, UInt128, bool, int, string)>();
-        using (var reader = new StreamReader(Open(path)))
-            while (reader.ReadLine() is { } line)
-                if (AsnRangeTable.TryParseDbIpAsnRow(line, out var row)) rows.Add(row);
-        var table = new AsnRangeTable(rows);
+        var table = AsnRangeTable.FromLines(Lines(path));
         logger.LogInformation("ASN database {Path}: {Rows} ranges", path, table.Count);
         return table;
+    }
+
+    private static IEnumerable<string> Lines(string path)
+    {
+        using var reader = new StreamReader(Open(path));
+        while (reader.ReadLine() is { } line) yield return line;
     }
 
     private static Stream Open(string path)
@@ -86,20 +92,13 @@ public static class GeoDatabaseLoader
             return new NoGeoLocator();
         }
 
-        var rows = new List<(UInt128, UInt128, GeoLocation)>();
-        using var reader = new StreamReader(Open(path));
-        // One GeoLocation per distinct place: the CSV repeats the same city for thousands of ranges.
-        var places = new Dictionary<(string?, string?, double, double), GeoLocation>();
-        while (reader.ReadLine() is { } line)
-        {
-            if (!IpRangeGeoTable.TryParseDbIpCityRow(line, out var row)) continue;
-            var l = row.Location;
-            var key = (l.CountryCode, l.City, l.Latitude!.Value, l.Longitude!.Value);
-            if (!places.TryGetValue(key, out var shared)) places[key] = shared = l;
-            rows.Add((row.Start, row.End, shared));
-        }
-
-        logger.LogInformation("Geo database {Path}: {Rows} ranges, {Places} places", path, rows.Count, places.Count);
-        return new IpRangeGeoTable(rows, DbIpAttribution);
+        // Each row straight into the compact table, which keeps one GeoLocation per distinct place (the CSV repeats
+        // the same city for thousands of ranges): no list of millions of rows in between.
+        var ranges = new CompactRanges<GeoLocation>();
+        foreach (var line in Lines(path))
+            if (IpRangeGeoTable.TryParseDbIpCityRow(line, out var row)) ranges.Add(row.Start, row.End, row.Location);
+        var table = new IpRangeGeoTable(ranges, DbIpAttribution);
+        logger.LogInformation("Geo database {Path}: {Rows} ranges, {Places} places", path, table.Count, table.Places);
+        return table;
     }
 }

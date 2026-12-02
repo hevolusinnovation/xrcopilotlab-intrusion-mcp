@@ -72,38 +72,49 @@ public static partial class NetworkKinds
 /// </summary>
 public sealed class AsnRangeTable
 {
-    private readonly UInt128[] _starts;
-    private readonly UInt128[] _ends;
-    private readonly (int Asn, string Organization, string Kind)[] _owners;
-    private readonly bool[] _v6;
+    private readonly CompactRanges<NetworkOwner> _ranges;
+
+    /// <summary>One network owner, stored once however many ranges it has.</summary>
+    public sealed record NetworkOwner(int Asn, string Organization, string Kind);
 
     public AsnRangeTable(IEnumerable<(UInt128 Start, UInt128 End, bool V6, int Asn, string Organization)> ranges)
     {
-        var sorted = ranges.OrderBy(r => r.Start).ToArray();
-        _starts = sorted.Select(r => r.Start).ToArray();
-        _ends = sorted.Select(r => r.End).ToArray();
-        _v6 = sorted.Select(r => r.V6).ToArray();
-        // One tuple per owner: the file repeats the same AS for thousands of ranges.
-        var owners = new Dictionary<(int, string), (int, string, string)>();
-        _owners = sorted.Select(r =>
-        {
-            if (!owners.TryGetValue((r.Asn, r.Organization), out var o))
-                owners[(r.Asn, r.Organization)] = o = (r.Asn, r.Organization, NetworkKinds.Classify(r.Asn, r.Organization));
-            return o;
-        }).ToArray();
+        _ranges = new CompactRanges<NetworkOwner>();
+        var kinds = new Dictionary<(int, string), NetworkOwner>();
+        foreach (var r in ranges) Add(_ranges, kinds, r);
+        _ranges.Seal();
     }
 
-    public int Count => _starts.Length;
+    private AsnRangeTable(CompactRanges<NetworkOwner> ranges) => _ranges = ranges.Seal();
+
+    /// <summary>The table from CSV lines read one by one (the loader): no list of millions of rows in between.</summary>
+    public static AsnRangeTable FromLines(IEnumerable<string> lines)
+    {
+        var ranges = new CompactRanges<NetworkOwner>();
+        var kinds = new Dictionary<(int, string), NetworkOwner>();
+        foreach (var line in lines)
+            if (TryParseDbIpAsnRow(line, out var row)) Add(ranges, kinds, row);
+        return new AsnRangeTable(ranges);
+    }
+
+    // The kind is computed once per owner (a regular expression on its name), not once per range.
+    private static void Add(CompactRanges<NetworkOwner> ranges, Dictionary<(int, string), NetworkOwner> owners,
+        (UInt128 Start, UInt128 End, bool V6, int Asn, string Organization) r)
+    {
+        if (!owners.TryGetValue((r.Asn, r.Organization), out var o))
+            owners[(r.Asn, r.Organization)] = o = new NetworkOwner(r.Asn, r.Organization, NetworkKinds.Classify(r.Asn, r.Organization));
+        ranges.Add(r.Start, r.End, o);
+    }
+
+    public int Count => _ranges.Count;
 
     /// <summary>The owner of a public address and the block of its range that holds it, or null.</summary>
     public (int Asn, string Organization, string Kind, string Network)? Owner(IPAddress address)
     {
         var n = IpScope.ToNumber(address);
-        var i = Array.BinarySearch(_starts, n);
-        if (i < 0) i = ~i - 1;
-        if (i < 0 || n > _ends[i]) return null;
-        var (asn, org, kind) = _owners[i];
-        return (asn, org, kind, Block(n, _starts[i], _ends[i], _v6[i]));
+        if (!_ranges.TryFind(n, out var o, out var start, out var end)) return null;
+        var v6 = (n >> 32) != 0xFFFF;
+        return (o.Asn, o.Organization, o.Kind, Block(n, start, end, v6));
     }
 
     /// <summary>
