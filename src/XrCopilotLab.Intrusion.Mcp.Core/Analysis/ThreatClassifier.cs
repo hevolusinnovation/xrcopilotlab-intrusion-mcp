@@ -13,12 +13,11 @@ namespace XrCopilotLab.Intrusion.Mcp.Core.Analysis;
 /// <item><b>dangerous</b>: an exploit or a sensitive file answered 2xx (up to <see cref="IntrusionPolicy.SucceededStatusMax"/>),
 /// in nginx's log or in a WAF alert of an exploit family,
 /// a suspicious login (after failures, from an unexpected country), activity inside the host tied to it, the host
-/// calling it (C2 or any outbound IDS alert), text for an AI delivered in a request body the site answered 2xx.</item>
+/// calling a malware controller (AttackCatalog: not an outbound INFO/HUNTING/POLICY alert), text for an AI delivered in a request body the site answered 2xx.</item>
 /// <item><b>targeted</b>: login failures (SSH, web, mail) from <see cref="IntrusionPolicy.MediumAttempts"/> or a
-/// distributed campaign, an exploit or a sensitive file against a path that exists (answered, but not a success and not
-/// 400/403/404/410/429/444), <see cref="IntrusionPolicy.TargetedMinRequests"/> attack requests, requests spread over
-/// <see cref="IntrusionPolicy.TargetedMinSpanMinutes"/>, a blacklist (a CrowdSec alert, a reputation signature), a ban
-/// (fail2ban, CrowdSec), text written for the AI, commands to an industrial protocol, a successful login (any method)
+/// distributed campaign, an exploit or a sensitive file against a path that exists (answered 401 or 5xx), <see cref="IntrusionPolicy.TargetedMinRequests"/> attack requests, requests spread over
+/// <see cref="IntrusionPolicy.TargetedMinSpanMinutes"/>, a CrowdSec brute-force or exploit scenario (alert or ban), a
+/// fail2ban ban, text written for the AI, commands to an industrial protocol, a successful login (any method)
 /// from an address that also did something hostile.</item>
 /// <item><b>noise</b>: the rest: closed ports, pages that do not exist, refused exploits, a few login tries.</item>
 /// </list>
@@ -37,10 +36,6 @@ public static partial class ThreatClassifier
     private static readonly HashSet<string> CodeSet = [.. Codes];
 
     public const int MaxExplanations = 2;
-
-    /// <summary>Statuses that say the request got nowhere: bad request, forbidden (a WAF block answers 403), not found,
-    /// gone, rate-limited, connection closed by nginx.</summary>
-    private static readonly HashSet<int> Refused = [400, 403, 404, 410, 429, 444];
 
     // The web rules (WebProbeRules) that carry an attack whose success matters: exploits, and files that must never be served.
     private static readonly HashSet<string> ExploitRules = ["log4shell", "path-traversal", "sql-injection", "command-injection", "phpunit-rce"];
@@ -79,7 +74,8 @@ public static partial class ThreatClassifier
         var failures = events.Where(e => e.Kind == LogEventKind.FailedLogin).ToList();
 
         // ---- dangerous: something got through ----
-        if (context.Types.Contains(AttackType.CommandAndControl) || ids.Any(a => a.Outbound))
+        // Only a real controller (AttackCatalog.FromIdsAlert): an outbound ET INFO/HUNTING/POLICY alert is not one.
+        if (context.Types.Contains(AttackType.CommandAndControl))
             Add(0, ThreatLevel.Dangerous, new Explanation("c2"));
         if (host.Count > 0)
             Add(1, ThreatLevel.Dangerous, new Explanation("host-activity", Count: host.Count));
@@ -90,7 +86,6 @@ public static partial class ThreatClassifier
 
         bool IsAttack(LogEvent e) => ExploitRules.Contains(e.Rule!) || SensitiveFileRules.Contains(e.Rule!);
         bool Succeeded(LogEvent e) => e.Status is { } s && s >= 200 && s <= policy.SucceededStatusMax;
-        bool WasRefused(LogEvent e) => e.Status is null || Refused.Contains(e.Status.Value) || e.Status < 200;
 
         var succeeded = web.Where(e => IsAttack(e) && Succeeded(e)).ToList();
         // The WAF sees what nginx's patterns do not (POST bodies): in detection-only mode, an exploit it answered 2xx went through.
@@ -114,7 +109,9 @@ public static partial class ThreatClassifier
             || blocks.Count > 0 || events.Any(e => e.Kind is LogEventKind.CrowdsecAlert or LogEventKind.CrowdsecDecision || e.IsBanStart);
         if (accepted.Count > 0 && hostile)
             Add(9, ThreatLevel.Targeted, new Explanation("login-accepted", Count: accepted.Count, User: accepted[^1].User, Method: accepted[^1].Method));
-        var exists = web.Where(e => IsAttack(e) && !Succeeded(e) && !WasRefused(e)).ToList();
+        // Only 401 (asks for a password) and 5xx (choked on it) say a path is there: a redirect (port 80 to HTTPS) or a
+        // 403/404/405 does not.
+        var exists = web.Where(e => IsAttack(e) && !Succeeded(e) && e.Status is 401 or >= 500).ToList();
         if (exists.Count > 0)
             Add(10, ThreatLevel.Targeted, new Explanation("exploit-path-exists", Count: exists.Count, Path: exists[0].Path, Status: exists[0].Status));
 
@@ -134,15 +131,20 @@ public static partial class ThreatClassifier
         if (context.CampaignUser is not null)
             Add(12, ThreatLevel.Targeted, new Explanation("campaign", User: context.CampaignUser));
 
-        var crowdsecAlerts = events.Count(e => e.Kind == LogEventKind.CrowdsecAlert);
-        if (crowdsecAlerts > 0)
-            Add(13, ThreatLevel.Targeted, new Explanation("blacklisted", Count: crowdsecAlerts, Source: "crowdsec"));
+        // CrowdSec alerts and bans come for mere probing too: only a brute-force or exploit scenario promotes. A scan
+        // scenario, or a reputation list (CrowdSec, Suricata ET DROP/CINS…), is said but stays at whatever level the facts give.
+        var crowdsecAlerts = events.Where(e => e.Kind == LogEventKind.CrowdsecAlert).ToList();
+        var promoting = crowdsecAlerts.Count(e => AttackCatalog.CrowdsecPromotes(e.Rule));
+        if (promoting > 0)
+            Add(13, ThreatLevel.Targeted, new Explanation("blacklisted", Count: promoting, Source: "crowdsec"));
+        else if (crowdsecAlerts.Count > 0)
+            Add(19, ThreatLevel.Noise, new Explanation("blacklisted", Count: crowdsecAlerts.Count, Source: "crowdsec"));
         else if (ids.Any(a => AttackCatalog.FromIdsAlert(a) == AttackType.KnownMaliciousSource))
-            Add(13, ThreatLevel.Targeted, new Explanation("blacklisted", Source: "ids"));
+            Add(19, ThreatLevel.Noise, new Explanation("blacklisted", Source: "ids"));
 
         if (events.Any(e => e.Origin == LogOrigin.Fail2ban && e.IsBanStart) || context.CurrentlyBanned)
             Add(14, ThreatLevel.Targeted, new Explanation("banned", Source: "fail2ban"));
-        else if (events.Any(e => e.Kind == LogEventKind.CrowdsecDecision))
+        else if (events.Any(e => e.Kind == LogEventKind.CrowdsecDecision && AttackCatalog.CrowdsecPromotes(e.Rule)))
             Add(14, ThreatLevel.Targeted, new Explanation("banned", Source: "crowdsec"));
 
         // Requests and login tries (not firewall blocks: a port scanner comes back for days without trying anything).
@@ -167,7 +169,7 @@ public static partial class ThreatClassifier
         var bulk = many ? ThreatLevel.Targeted : ThreatLevel.Noise;
         var bulkRank = many ? 16 : 20;
 
-        var exploitRefused = web.Where(e => ExploitRules.Contains(e.Rule!) && WasRefused(e)).ToList();
+        var exploitRefused = web.Where(e => ExploitRules.Contains(e.Rule!) && !Succeeded(e) && !exists.Contains(e)).ToList();
         // The rest of the web requests: scans for known paths, scanner user agents, AI endpoints, sensitive files not served.
         var probes = web.Where(e => !ExploitRules.Contains(e.Rule!) && !webLogin.Contains(e) && !succeeded.Contains(e) && !exists.Contains(e)
             && e.Rule is not ("rate-limited" or WebProbeRules.PromptInjectionRule)).ToList();
