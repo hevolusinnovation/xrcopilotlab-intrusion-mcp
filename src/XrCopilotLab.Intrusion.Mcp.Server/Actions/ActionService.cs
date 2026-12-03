@@ -104,7 +104,8 @@ public sealed class ActionService
 
     public static ActionTargetFacts FactsOf(InvestigationResult inv, bool abuseIpDbKey) => new(new TargetFacts(
         inv.Trusted, inv.Location.Scope, inv.Report is null ? null : ThreatLevels.Of(inv.Report.Level), inv.Report?.LastSeen,
-        inv.Location.NetworkKind, inv.Location.Network, inv.Actor?.Addresses ?? 1, inv.Registry is { AbuseEmails.Count: > 0 }, abuseIpDbKey),
+        inv.Location.NetworkKind, inv.Location.Network, inv.Actor?.Addresses ?? 1, inv.Registry is { AbuseEmails.Count: > 0 }, abuseIpDbKey,
+        ActionPolicy.ConnectionEvidence(inv.Report)),
         InvestigationBuilder.Reason(inv.Location, inv.Report));
 
     public sealed record ActionTargetFacts(TargetFacts Facts, string Reason);
@@ -189,7 +190,7 @@ public sealed class ActionService
             var check = ActionPolicy.Check(id, inv.Ip, null, facts, limits, now, activeBlock);
             var (risk, reversible) = ActionPolicy.Risk(id);
             var existing = views.LastOrDefault(v => v.Action == id);
-            list.Add(new ActionOption(id, inv.Ip, check.Network, check.Hours, risk, reversible, ActionPolicy.DecidedBy(id, limits.Level),
+            list.Add(new ActionOption(id, inv.Ip, check.Network, check.Hours, risk, reversible, check.DecidedBy ?? ActionPolicy.DecidedBy(id, limits.Level),
                 check.Accepted, check.Reason, existing?.Id, existing?.Status));
         }
         return list;

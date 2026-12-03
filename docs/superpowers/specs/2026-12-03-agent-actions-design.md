@@ -146,3 +146,10 @@ parte `data` `{skill, ...}` (`investigate`, `actors`, `act`, `abuse-report`, `ab
 `tasks/get`, `tasks/cancel` (sempre "non annullabile": si usa `unblock` o una persona). Il task di `act` è l'azione
 (`act-…`), lo stato segue l'esecutore (`working`, `input-required`, `completed`, `failed`, `rejected`, `canceled`);
 il `messageId` è il `requestId`.
+
+## Dopo il deploy (2026-12-03)
+
+- Il blocco di un indirizzo è dell'agente solo se l'indirizzo ha fatto connessioni vere (SSH, richieste web, WAF,
+  attività nel server): visto solo in pacchetti del firewall o dell'IDS, che possono avere un mittente falso, decide una
+  persona.
+- La scheda agente chiede la chiave come `/a2a`.

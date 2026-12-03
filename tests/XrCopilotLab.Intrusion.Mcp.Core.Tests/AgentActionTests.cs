@@ -90,6 +90,22 @@ public sealed class AgentActionTests : IDisposable
     }
 
     [Fact]
+    public void An_address_seen_only_in_packets_that_can_be_forged_is_banned_only_by_a_person()
+    {
+        var packetsOnly = Attacker() with { ConnectionEvidence = false };
+        var c = ActionPolicy.Check(ActionIds.BlockAddress, "203.0.113.7", null, packetsOnly, Block, Now);
+        Assert.Equal((true, ActionDeciders.Person), (c.Accepted, c.DecidedBy));
+        Assert.Contains("forged", c.Reason);
+        Assert.Equal(ActionDeciders.Agent, ActionPolicy.Check(ActionIds.KeepEvidence, "203.0.113.7", null, packetsOnly, Block, Now).DecidedBy);
+
+        var loc = new GeoLocation(GeoLocation.Public, "DE", "Germany");
+        var scan = new IpReport("203.0.113.7", loc, "Medium", ["PortScan"], 300, 0, false, [], [], 0, 300, [], [], ["crowdsecurity/iptables-scan-multi_ports"], [], [], [], [], Now, Now, ThreatLevels.Targeted);
+        Assert.False(ActionPolicy.ConnectionEvidence(scan));
+        Assert.True(ActionPolicy.ConnectionEvidence(scan with { UsersTried = [new UserCount("root", 3)] }));
+        Assert.False(ActionPolicy.ConnectionEvidence(null));
+    }
+
+    [Fact]
     public void A_network_ban_takes_the_toolkits_network_of_a_hosting_actor_with_several_addresses()
     {
         Assert.False(ActionPolicy.Check(ActionIds.BlockNetwork, "203.0.113.7", null, Attacker(NetworkKinds.Cloud, 5), Block, Now).Accepted);

@@ -118,7 +118,8 @@ public sealed record TargetFacts(
     string? Network,
     int ActorAddresses,
     bool HasAbuseDesk,
-    bool AbuseIpDbKey);
+    bool AbuseIpDbKey,
+    bool ConnectionEvidence = true);
 
 /// <summary>The bounds of the agents: the level (see <see cref="ActionLevel"/>), the hourly cap, the longest ban.</summary>
 public sealed record ActionLimits(ActionLevel Level, int MaxPerHour = 20, int MaxHours = 168)
@@ -206,6 +207,12 @@ public static class ActionPolicy
         switch (action)
         {
             case ActionIds.BlockAddress:
+                // Seen only in packets (firewall, IDS) that can carry a forged source: someone could make an innocent
+                // address look like an attacker. Then a person decides, even at the highest level.
+                if (decidedBy == ActionDeciders.Agent && !facts.ConnectionEvidence)
+                    return new ActionCheck(true, ActionDeciders.Person, null,
+                        "seen only in firewall or IDS packets, whose source can be forged: a person decides the ban",
+                        Hours: BanHours(hours, facts.NetworkKind, limits));
                 return new ActionCheck(true, decidedBy, null, null, Hours: BanHours(hours, facts.NetworkKind, limits));
             case ActionIds.BlockNetwork:
                 if (facts.NetworkKind != NetworkKinds.Hosting)
@@ -235,6 +242,15 @@ public static class ActionPolicy
         if (!IPAddress.TryParse(network[..slash], out var start) || start.AddressFamily != ip.AddressFamily) return false;
         return prefix >= (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 32 : 16);
     }
+
+    /// <summary>
+    /// True when the address did something only a real connection can do, so its source cannot be forged: accounts tried
+    /// or a login over SSH, web requests (nginx, the WAF), activity inside the host. Closed ports probed, IDS signatures
+    /// and CrowdSec scenarios alone are not enough: a single packet with someone else's address can make them.
+    /// </summary>
+    public static bool ConnectionEvidence(Queries.IpReport? report) =>
+        report is not null && (report.UsersTried.Count > 0 || report.SuccessfulLogins > 0 || report.WebProbes.Count > 0
+            || report.WafFindings.Count > 0 || report.HostActivity.Count > 0);
 
     /// <summary>The agent's own words, for the record: one line, no control characters, at most 300 characters.</summary>
     public static string? Note(string? text)
