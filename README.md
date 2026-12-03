@@ -736,6 +736,9 @@ curl -H "X-API-Key: $KEY" https://<server>/intrusion-mcp/a2a -d '{"jsonrpc":"2.0
   "params":{"message":{"messageId":"soc-42","parts":[{"kind":"data","data":{"skill":"act","action":"block-address","target":"203.0.113.7"}}]}}}'
 ```
 
+To try it by hand from a terminal, `tests/smoke/a2a-act.sh <url> card | investigate <ip> | act <ip> [hours] | get <act-id>`
+asks for the main key without showing it (or reads `XRC_KEY`) and bans for one hour unless told otherwise.
+
 The card asks for the key as well: without it nobody learns that the toolkit is there or what it can do.
 `tasks/get` reads an action's state live (a read task is kept an hour); `tasks/cancel` answers that an action is
 undone with `unblock` or by a person; no streaming, no push notifications. The same key as MCP and REST: the main key
