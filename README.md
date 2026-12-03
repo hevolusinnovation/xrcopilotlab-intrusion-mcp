@@ -672,7 +672,7 @@ nothing to set: what it may do alone is small and reversible; everything else wa
 | Action | What it does | Risk | Undo | Who decides |
 |---|---|---|---|---|
 | `keep-evidence` | copies the original log lines of the address (rotated logs too), unchanged, into `/var/lib/xrcopilotlab-actions/evidence/<id>/`, root only, with `SHA256SUMS` | none | — | the agent |
-| `block-address` | a CrowdSec ban of **one** address, 1-168 hours (a day for an access provider's line, a week otherwise) | low | `sudo xrc-actions undo <id>`; it also expires | the agent |
+| `block-address` | a CrowdSec ban of **one** address, 1-168 hours (a day for an access provider's line, a week otherwise) | low | `sudo xrc-actions undo <id>`; it also expires | the agent, if the address made real connections (SSH, web); **a person** if it was seen only in firewall or IDS packets |
 | `unblock` | removes a ban an action put | low | — | the agent |
 | `block-network` | the ban of the hosting network the toolkit found for the address (never wider than /16) | medium | `undo` | **a person** |
 | `report-abuse` | the abuse report, as a package the agent sends with its own mail; the toolkit records the send | cannot be withdrawn | — | **a person** |
@@ -695,6 +695,9 @@ or *what*:
 - the target is always the attacker's address, accepted only if the toolkit itself counts it as an attacker
   (`targeted` or `dangerous`, seen in the last 24 hours for a ban and the last 7 days otherwise, never a trusted source,
   never a private address); `xrc-crowdsec block` checks it once more against the VPN and the trusted networks;
+- a ban is the agent's alone only when the address did something a forged packet cannot: accounts tried or a login
+  over SSH, web requests (nginx, the WAF), activity inside the host. Seen only in closed-port probes, IDS signatures or
+  CrowdSec scenarios, someone could have made an innocent address look like an attacker: then a person decides;
 - the network of `block-network`, the abuse desk and every text come from the toolkit (DB-IP, RDAP, its own draft);
   the agent's `reason` is kept as its words, shown as untrusted, never used in a command;
 - at most 20 actions an hour per key, bans of at most 7 days; the same `requestId`, or the same action still open on the same address, returns the existing one;
@@ -728,11 +731,12 @@ server: the agent reads no free text, every message carries a data part with a s
 | `abuse-report-sent` | `ip`, `actionId`, `sentBy?`, `messageId?` | the report-abuse task, now `completed` |
 
 ```bash
-curl https://<server>/intrusion-mcp/.well-known/agent-card.json          # the agent card, no key
+curl -H "X-API-Key: $KEY" https://<server>/intrusion-mcp/.well-known/agent-card.json   # the agent card, with the key too
 curl -H "X-API-Key: $KEY" https://<server>/intrusion-mcp/a2a -d '{"jsonrpc":"2.0","id":1,"method":"message/send",
   "params":{"message":{"messageId":"soc-42","parts":[{"kind":"data","data":{"skill":"act","action":"block-address","target":"203.0.113.7"}}]}}}'
 ```
 
+The card asks for the key as well: without it nobody learns that the toolkit is there or what it can do.
 `tasks/get` reads an action's state live (a read task is kept an hour); `tasks/cancel` answers that an action is
 undone with `unblock` or by a person; no streaming, no push notifications. The same key as MCP and REST: the main key
 acts, the page's key and the `propose` key only read. The SDK for .NET is still a preview, so the few methods are

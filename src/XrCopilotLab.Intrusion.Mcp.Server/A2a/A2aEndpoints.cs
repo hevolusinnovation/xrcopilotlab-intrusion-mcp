@@ -10,8 +10,8 @@ using XrCopilotLab.Intrusion.Mcp.Server.Sources;
 namespace XrCopilotLab.Intrusion.Mcp.Server.A2a;
 
 /// <summary>
-/// The A2A face: the agent card at <c>/.well-known/agent-card.json</c> (no key: it says only who the agent is and how to
-/// call it) and the JSON-RPC endpoint at <c>/a2a</c> (the same <c>X-API-Key</c> as MCP and REST).
+/// The A2A face: the agent card at <c>/.well-known/agent-card.json</c> and the JSON-RPC endpoint at <c>/a2a</c>, both with
+/// the same <c>X-API-Key</c> as MCP and REST: not even who the agent is and what it can do is told without a key.
 /// </summary>
 public static class A2aEndpoints
 {
@@ -22,7 +22,7 @@ public static class A2aEndpoints
         var version = typeof(A2aHandler).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?.Split('+')[0] ?? "0";
 
         app.MapGet("/.well-known/agent-card.json", (HttpContext http, ConnectionOptions connection) =>
-            Results.Json(A2aHandler.Card(BaseUrl(http, connection), version))).AllowAnonymous();
+            Results.Json(A2aHandler.Card(BaseUrl(http, connection), version))).RequireAuthorization(KeyPolicies.Query);
 
         app.MapPost("/a2a", async (HttpContext http, QueryScope scope, TimeProvider clock, CancellationToken ct) =>
         {
