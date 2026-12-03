@@ -14,9 +14,9 @@
 #                store (or replace) a second key, with the propose role: it may read and propose fixes, never decide
 #                them (for Claude Desktop through mcp-remote). Asked on the terminal, or read from
 #                INTRUSION_MCP_PROPOSE_KEY (which alone is enough, without the option); only its SHA-256 is stored
-#   --act-key    store (or replace) a key with the act role, for an external agent (ALVEO, MCP or A2A) that asks for
-#                the bounded actions of an investigation (see AGENT_ACTIONS below). Asked on the terminal, or read from
-#                INTRUSION_MCP_ACT_KEY (which alone is enough); only its SHA-256 is stored
+#   --act-key    optional: a separate key with the act role, when the actions should not go through the main key
+#                (by default the main key may ask for them while AGENT_ACTIONS is not off). Asked on the terminal, or
+#                read from INTRUSION_MCP_ACT_KEY (which alone is enough); only its SHA-256 is stored
 #   --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,egressfilter,audit,remediation
 #                also install and configure these security packages (guardians.sh), idempotently, in detection mode;
 #                wireguard is the customer's VPN (VPN_ENDPOINT, VPN_SUBNET, VPN_PORT, VPN_LAN, VPN_DNS: see guardians.sh),
@@ -73,7 +73,8 @@
 #   AGENT_ACTIONS_MAX_PER_HOUR   at most this many actions an hour per key (default 20)
 #   AGENT_ACTIONS_MAX_HOURS      the longest ban an agent may ask for, 1-168 (default 168)
 #   AGENT_ACTIONS_ABUSE_SIGNATURE  who signs the abuse reports agents send (name, company, contact), or none
-#   INTRUSION_MCP_ACT_KEY        the agent's key (act role): see --act-key
+#                       While it is not off, the main key (the one XRCopilotLab already uses) may ask for them.
+#   INTRUSION_MCP_ACT_KEY        optional: a separate key for the actions (act role), see --act-key
 # Every run records, as root, when it ran and the files it wrote (/var/lib/xrcopilotlab-toolkit: maintenance.log,
 # managed.tsv): the toolkit does not report its own units, nor Falco's alerts on its own accounts and sudoers rule, as an
 # intruder's.
@@ -270,7 +271,7 @@ install -d -m 0750 -g "$USER_NAME" "$ETC_DIR"
 set_key_lines() {
   local prefix="$1"; shift
   touch "$ETC_DIR/env"
-  ( umask 027 && { grep -v "^$prefix" "$ETC_DIR/env" || true; printf '%s\n' "$@"; } > "$ETC_DIR/env.tmp" )
+  ( umask 027 && { grep -v "^$prefix" "$ETC_DIR/env" || true; [[ $# -eq 0 ]] || printf '%s\n' "$@"; } > "$ETC_DIR/env.tmp" )
   chgrp "$USER_NAME" "$ETC_DIR/env.tmp"
   mv -f "$ETC_DIR/env.tmp" "$ETC_DIR/env"
 }
@@ -351,8 +352,15 @@ for pair in RDAP:Rdap REVERSE_DNS:ReverseDns; do
   set_site_line "Investigation__$setting=" "Investigation__$setting=$([[ ${!v} == on ]] && echo true || echo false)"
   echo "investigation: $setting ${!v}"
 done
-# The agents' actions (checked above).
-if [[ -n "${AGENT_ACTIONS:-}" ]]; then set_site_line 'Actions__Level=' "Actions__Level=$AGENT_ACTIONS"; echo "agent actions: $AGENT_ACTIONS"; fi
+# The agents' actions (checked above). The main key, the one XRCopilotLab already uses, may ask for them while the level
+# is not off (ApiKeys__Roles__0=act): no second key. A separate act key (--act-key) stays possible.
+if [[ -n "${AGENT_ACTIONS:-}" ]]; then
+  set_site_line 'Actions__Level=' "Actions__Level=$AGENT_ACTIONS"; echo "agent actions: $AGENT_ACTIONS"
+  if [[ -f "$ETC_DIR/env" ]]; then
+    if [[ "$AGENT_ACTIONS" == off ]]; then set_key_lines 'ApiKeys__Roles__'; echo "agent actions: the main key reads only"
+    else set_key_lines 'ApiKeys__Roles__' 'ApiKeys__Roles__0=act'; echo "agent actions: the main key may ask for them"; fi
+  fi
+fi
 [[ -z "${AGENT_ACTIONS_MAX_PER_HOUR:-}" ]] || { set_site_line 'Actions__MaxPerHour=' "Actions__MaxPerHour=$AGENT_ACTIONS_MAX_PER_HOUR"; echo "agent actions: at most $AGENT_ACTIONS_MAX_PER_HOUR an hour"; }
 [[ -z "${AGENT_ACTIONS_MAX_HOURS:-}" ]] || { set_site_line 'Actions__MaxHours=' "Actions__MaxHours=$AGENT_ACTIONS_MAX_HOURS"; echo "agent actions: bans up to $AGENT_ACTIONS_MAX_HOURS hours"; }
 if [[ -n "${AGENT_ACTIONS_ABUSE_SIGNATURE:-}" ]]; then

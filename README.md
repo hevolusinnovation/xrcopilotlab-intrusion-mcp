@@ -678,14 +678,14 @@ default. What it may do alone is small and reversible; everything else waits for
 | `report-abuse` | the abuse report, as a package the agent sends with its own mail; the toolkit records the send | cannot be withdrawn | — | **a person** |
 | `report-abuseipdb` | a report on AbuseIPDB with the key already set for investigations (counts and kinds only, no attacker text) | cannot be withdrawn | — | **a person** |
 
-**The levels** (`AGENT_ACTIONS`): `off` (default: every request is refused, 403), `evidence`, `block`. The agent's key
-needs the `act` role (`--act-key` or `INTRUSION_MCP_ACT_KEY`), separate from `propose`.
+**The levels** (`AGENT_ACTIONS`): `off` (default: every request is refused, 403), `evidence`, `block`. **No new key
+and no new MCP server:** while the level is not off, the key XRCopilotLab already uses (the main key) may ask for the
+actions too (install.sh gives it the `act` role); with `off` it reads only. A separate key just for the actions stays
+possible (`--act-key`, `INTRUSION_MCP_ACT_KEY`), for whoever wants to revoke acting without touching reading.
 
 ```bash
-# On the server, once: the level and the agent's key (in a root-only --env-file, never on the command line)
-#   AGENT_ACTIONS=block
-#   INTRUSION_MCP_ACT_KEY=<a long random key, given to the agent>
-sudo ./install.sh --env-file /root/actions.env --with …
+# On the server, once: the level (the agent keeps the key it already has)
+sudo AGENT_ACTIONS=block ./install.sh --with …
 
 sudo xrc-actions status              # every action, its state, what waits for you
 sudo xrc-actions approve <id>        # a person's action: block-network, report-abuse, report-abuseipdb
@@ -2001,13 +2001,13 @@ lowercase); a second key for a rotation goes in `ApiKeys:Keys:n:Hash`. The key i
 in the query string, so it never ends up in the MCP server's address. `/healthz` answers 503 while no key is
 configured; `/livez` answers when the process is up. 120 calls per minute per key.
 
-**Roles.** A key in `ApiKeys:Keys:n` may carry `Roles` (`ApiKeys:Keys:n:Roles:0`):
+**Roles.** A key in `ApiKeys:Keys:n` may carry `Roles` (`ApiKeys:Keys:n:Roles:0`), and so may the main key (`ApiKeys:Roles:0`):
 
 | Role | What the key may do |
 |---|---|
 | `query` | Read `/api` and `/mcp`, and send approved advice with `POST /api/advice`. The **default**: a key without `Roles` (and the main key, `ApiKeys:Hash`) has this role only, so no existing configuration changes meaning |
 | `propose` | Also propose fixes: `intrusion_propose_fix`, `POST /api/fixes`. It implies `query` |
-| `act` | Also ask for the [bounded actions](#letting-an-agent-act-after-an-investigation) of an investigation (`intrusion_act`, `POST /api/actions`) and record a sent abuse report; what is applied without a person depends on `AGENT_ACTIONS`. It implies `query`. As environment variables (what `--act-key` writes): `ApiKeys__Keys__2__Id=act`, `ApiKeys__Keys__2__Hash=<sha256>`, `ApiKeys__Keys__2__Roles__0=act` |
+| `act` | Also ask for the [bounded actions](#letting-an-agent-act-after-an-investigation) of an investigation (`intrusion_act`, `POST /api/actions`) and record a sent abuse report; what is applied without a person depends on `AGENT_ACTIONS`. It implies `query`. The main key gets it with `ApiKeys__Roles__0=act` (written by install.sh while `AGENT_ACTIONS` is not off); a separate key with `ApiKeys__Keys__2__Id=act`, `ApiKeys__Keys__2__Hash=<sha256>`, `ApiKeys__Keys__2__Roles__0=act` (`--act-key`) |
 
 There is **no role to approve**: no key, API, MCP tool or page button can approve, reject, confirm or undo a fix, or
 approve an agent's action that waits for a person; only a person on the server can, with `xrc-remediate` and
@@ -2207,7 +2207,7 @@ Options, after `sudo ./install.sh`:
 | `--with a,b,c` | Also installs and configures these guardians: `fail2ban`, `crowdsec`, `suricata`, `falco`, `modsecurity`, `wireguard`, `egressfilter`, `audit`, `remediation`. All in detection mode; UFW is never switched on; `remediation` changes nothing until a person approves a fix |
 | `--new-key` | Replaces the stored key (the old one stops working at once); a propose key stays |
 | `--propose-key` | Stores or replaces a second key with the `propose` role (reads and proposes fixes, never decides them), for [Claude Desktop](#connect-claude-desktop); asked on the terminal or from `INTRUSION_MCP_PROPOSE_KEY` |
-| `--act-key` | Stores or replaces a key with the `act` role, for an external agent that asks for the [bounded actions](#letting-an-agent-act-after-an-investigation) of an investigation; asked on the terminal or from `INTRUSION_MCP_ACT_KEY` |
+| `--act-key` | Optional: a separate key with the `act` role, when the [agents' actions](#letting-an-agent-act-after-an-investigation) should not go through the main key (by default the main key may ask for them while `AGENT_ACTIONS` is not off); asked on the terminal or from `INTRUSION_MCP_ACT_KEY` |
 | `--env-file FILE` | Reads the variables below from a file of `KEY=value` lines ([`install.env.example`](deploy/linux/install.env.example), in the package): the way to give keys, passwords and the Telegram token without the command line or the shell's history. The file must be root's only (`chmod 600`, else the install stops), outside the package folder (a new package replaces it). Read as data, never run; only the toolkit's own variables are accepted (another name stops the install, naming the line, never its value). A variable already in the environment wins over the file |
 | `--no-dashboard` | No monitoring page (and no nginx site for it) |
 | `--no-start` | Installs everything but starts nothing: for a disk image prepared in advance (the VPN key is then made at the first start) |
@@ -2237,10 +2237,10 @@ Variables, given before the command (`sudo VAR=value ./install.sh …`) or in th
 | `INVESTIGATION_CROWDSEC_CTI_KEY`, `INVESTIGATION_ABUSEIPDB_KEY`, `INVESTIGATION_GREYNOISE_KEY` | — | The free keys of the reputation services an [investigation](#who-is-behind-an-attack-investigating-an-address) asks (**secret**: better in the `--env-file`); each receives only the address investigated. `none` removes one. Written to `site.env`, kept by later runs |
 | `INVESTIGATION_RDAP`, `INVESTIGATION_REVERSE_DNS` | `on` | `off` stops asking the internet registry, or the address's name, during an investigation |
 | `ALERTS_PAGE_URL` | — | The monitoring page's link in each message (`https://…`), or `none` |
-| `AGENT_ACTIONS` | `off` | How far an external agent may go alone: `off`, `evidence` (keep an attacker's original log lines), `block` (also ban one attacker address for up to 7 days). Network bans and reports always wait for a person. See [letting an agent act](#letting-an-agent-act-after-an-investigation). Written to `site.env`, kept |
+| `AGENT_ACTIONS` | `off` | How far an external agent may go alone: `off`, `evidence` (keep an attacker's original log lines), `block` (also ban one attacker address for up to 7 days). Network bans and reports always wait for a person. Not off: the main key may ask for the actions (`ApiKeys__Roles__0=act`). See [letting an agent act](#letting-an-agent-act-after-an-investigation). Written to `site.env` and `env`, kept |
 | `AGENT_ACTIONS_MAX_PER_HOUR`, `AGENT_ACTIONS_MAX_HOURS` | `20`, `168` | The hourly cap per key, and the longest ban an agent may ask for (1-168) |
 | `AGENT_ACTIONS_ABUSE_SIGNATURE` | — | Who signs the abuse reports agents send (name, company, contact; one line), or `none` |
-| `INTRUSION_MCP_ACT_KEY` | — | The agent's key with the `act` role (**secret**, 24 characters or more): see `--act-key`; only its SHA-256 is stored |
+| `INTRUSION_MCP_ACT_KEY` | — | Optional: a separate key with the `act` role (**secret**, 24 characters or more), see `--act-key`; without it the main key asks for the actions |
 
 ### What `install.sh` writes on the server
 

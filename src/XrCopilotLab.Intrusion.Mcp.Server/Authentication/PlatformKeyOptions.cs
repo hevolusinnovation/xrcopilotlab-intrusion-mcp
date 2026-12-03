@@ -22,12 +22,23 @@ public sealed class ApiKeyOptions
     /// <summary>The tenant of <see cref="Hash"/>.</summary>
     public string Tenant { get; set; } = TenantNames.Default;
 
+    /// <summary>
+    /// Roles of the main key besides query (<c>ApiKeys:Roles:0</c>). install.sh writes <c>act</c> here when
+    /// AGENT_ACTIONS is not off, so the key XRCopilotLab already uses may ask for the agents' actions: no second key.
+    /// </summary>
+    public List<string> Roles { get; set; } = [];
+
     /// <summary>Further keys, for a rotation or another tenant: <c>ApiKeys:Keys:n:Hash</c> (and optionally <c>Id</c>, <c>Tenant</c>, <c>Active</c>).</summary>
     public List<ApiKeyEntry> Keys { get; set; } = [];
 
     /// <summary>Refuses a role that is not a read-key role, so a typo never silently grants or drops a permission.</summary>
     public void Validate()
     {
+        foreach (var role in Roles)
+        {
+            if (!KeyRoles.ReadKeyRoles.Contains(role.Trim().ToLowerInvariant()))
+                throw new InvalidOperationException($"ApiKeys: unknown role '{role}' for the main key (allowed: {string.Join(", ", KeyRoles.ReadKeyRoles)})");
+        }
         foreach (var key in Keys)
         {
             foreach (var role in key.Roles)
@@ -43,7 +54,7 @@ public sealed class ApiKeyOptions
     {
         if (!string.IsNullOrWhiteSpace(Hash))
         {
-            yield return new ApiKeyEntry { Id = DefaultId, Hash = Hash.Trim(), Tenant = Tenant, Active = true };
+            yield return new ApiKeyEntry { Id = DefaultId, Hash = Hash.Trim(), Tenant = Tenant, Active = true, Roles = Roles };
         }
         foreach (var key in Keys)
         {

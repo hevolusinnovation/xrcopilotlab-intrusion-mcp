@@ -116,8 +116,11 @@ public sealed class ActionService
     public async Task<(ActionView View, bool Created)> RequestAsync(ClaimsPrincipal user, IntrusionQueries queries, ActionRequest body, string source,
         DateTimeOffset now, CancellationToken ct)
     {
+        // The level first: with AGENT_ACTIONS=off no key may act, and that is what the agent should be told.
+        if (Level == ActionLevel.Off)
+            throw new ActionRefusedException(403, ActionRefusals.Off, "agent actions are off on this server (AGENT_ACTIONS=off): propose the step to a person");
         if (!user.HasClaim(KeyClaims.Role, KeyRoles.Act))
-            throw new ActionRefusedException(403, "role", "this key cannot ask for actions: use a key with the act role (INTRUSION_MCP_ACT_KEY)");
+            throw new ActionRefusedException(403, "role", "this key cannot ask for actions: on the server, AGENT_ACTIONS=evidence or block lets the main key ask for them");
         var action = (body.Action ?? "").Trim().ToLowerInvariant();
         var target = (body.Target ?? "").Trim();
         var requestId = string.IsNullOrWhiteSpace(body.RequestId) ? Guid.NewGuid().ToString("N") : body.RequestId.Trim();
@@ -217,7 +220,7 @@ public sealed class ActionService
     public ActionView MarkSent(ClaimsPrincipal user, string ip, AbuseSentRequest body, DateTimeOffset now)
     {
         if (!user.HasClaim(KeyClaims.Role, KeyRoles.Act))
-            throw new ActionRefusedException(403, "role", "this key cannot record actions: use a key with the act role");
+            throw new ActionRefusedException(403, "role", "this key cannot record actions: on the server, AGENT_ACTIONS=evidence or block lets the main key do it");
         var id = (body.ActionId ?? "").Trim();
         if (_ledger.Find(id) is not { } action || action.Action != ActionIds.ReportAbuse || action.Target != ip.Trim())
             throw new ActionRefusedException(404, "not-found", $"no report-abuse action {id} for {ip}");
