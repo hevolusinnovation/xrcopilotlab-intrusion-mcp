@@ -41,8 +41,18 @@ public static class A2aEndpoints
         }).RequireAuthorization(KeyPolicies.Query);
     }
 
-    /// <summary>Where the agent answers: the customer's public address when set, else the address the card was asked on.</summary>
-    public static string BaseUrl(HttpContext http, ConnectionOptions connection) =>
-        !string.IsNullOrWhiteSpace(connection.PublicUrl) ? connection.PublicUrl.Trim().TrimEnd('/')
-            : $"{http.Request.Scheme}://{http.Request.Host}{http.Request.PathBase}";
+    /// <summary>
+    /// Where the agent answers: the customer's public address when set, else the address the card was asked on. Behind
+    /// the host's own nginx (a request from loopback) the scheme is the one nginx saw (<c>X-Forwarded-Proto</c>): the
+    /// toolkit itself speaks plain HTTP on 127.0.0.1, the client used HTTPS. From anywhere else the header is ignored.
+    /// </summary>
+    public static string BaseUrl(HttpContext http, ConnectionOptions connection)
+    {
+        if (!string.IsNullOrWhiteSpace(connection.PublicUrl)) return connection.PublicUrl.Trim().TrimEnd('/');
+        var scheme = http.Request.Scheme;
+        var forwarded = http.Request.Headers["X-Forwarded-Proto"].ToString().Split(',')[0].Trim();
+        if (http.Connection.RemoteIpAddress is { } remote && System.Net.IPAddress.IsLoopback(remote) && forwarded is "https" or "http")
+            scheme = forwarded;
+        return $"{scheme}://{http.Request.Host}{http.Request.PathBase}";
+    }
 }
