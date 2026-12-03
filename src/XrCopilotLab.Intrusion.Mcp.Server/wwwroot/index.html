@@ -232,12 +232,12 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
   </div>
 </section>
 
-<!-- Stato server: compromissione, come ti raggiunge, guardiani, VPN, cosa migliorare -->
+<!-- Stato server: compromissione, indirizzo pubblico, guardiani, VPN, cosa migliorare -->
 <section class="view view-stato">
   <div class="page-pad">
     <div class="alert" id="alert"></div>
     <div class="card">
-      <h2 data-i18n="reach">Come ti raggiunge XRCopilotLab</h2>
+      <h2 data-i18n="reach">Indirizzo pubblico</h2>
       <div class="finding" id="connection"><span class="muted">…</span></div>
     </div>
     <div class="card">
@@ -409,7 +409,7 @@ const UI = {
       a.idsAlerts ? `${a.idsAlerts} alert IDS` : "", a.wafAlerts ? `${a.wafAlerts} alert WAF` : "", a.webAuthFailures ? `${a.webAuthFailures} login web rifiutati` : "",
       a.hostAlerts ? `${a.hostAlerts} alert Falco` : "", a.bans ? `${a.bans} ban` : ""].filter(Boolean).join(" · "),
     trustedAddr: "un indirizzo fidato", tagAdmin: "sessione di amministrazione", tagMaint: "manutenzione del toolkit", viaAdmin: "in una sessione di amministrazione",
-    toFix: "Da sistemare", reach: "Come ti raggiunge XRCopilotLab", guardians: "Guardiani", vpn: "VPN · chi è collegato",
+    toFix: "Da sistemare", reach: "Indirizzo pubblico", guardians: "Guardiani", vpn: "VPN · chi è collegato",
     improve: "Cosa migliorare", last7: "· ultimi 7 giorni",
     tabMap: "Mappa", tabFix: "Da sistemare", tabStatus: "Stato server",
     adviceIntro: "Proposte dei client MCP e consigli del SOC. Le decide una persona sul server con sudo xrc-remediate: la pagina le mostra soltanto, non applica niente da sola.",
@@ -563,7 +563,7 @@ const UI = {
       a.idsAlerts ? `${a.idsAlerts} IDS alerts` : "", a.wafAlerts ? `${a.wafAlerts} WAF alerts` : "", a.webAuthFailures ? `${a.webAuthFailures} web logins refused` : "",
       a.hostAlerts ? `${a.hostAlerts} Falco alerts` : "", a.bans ? `${a.bans} bans` : ""].filter(Boolean).join(" · "),
     trustedAddr: "a trusted address", tagAdmin: "administration session", tagMaint: "toolkit maintenance", viaAdmin: "in an administration session",
-    toFix: "To fix", reach: "How XRCopilotLab reaches you", guardians: "Guardians", vpn: "VPN · who is connected",
+    toFix: "To fix", reach: "Public address", guardians: "Guardians", vpn: "VPN · who is connected",
     improve: "What to improve", last7: "· last 7 days",
     tabMap: "Map", tabFix: "To fix", tabStatus: "Host status",
     adviceIntro: "Proposals from MCP clients and advice from the SOC. A person decides them on the server with sudo xrc-remediate: the page only shows them, it applies nothing by itself.",
