@@ -738,6 +738,9 @@ curl -H "X-API-Key: $KEY" https://<server>/intrusion-mcp/a2a -d '{"jsonrpc":"2.0
 
 To try it by hand from a terminal, `tests/smoke/a2a-act.sh <url> card | investigate <ip> | act <ip> [hours] | get <act-id>`
 asks for the main key without showing it (or reads `XRC_KEY`) and bans for one hour unless told otherwise.
+`tests/smoke/a2a-suite.sh <url> [key] [--block <ip>] [--trusted <ip>]` runs the whole sequence: access without and
+with the key (A2A and MCP), malformed requests, reads, every action the rules must refuse and, with `--block`, a real
+attacker banned for one hour by the agent, the same request again, then `unblock`. Without `--block` it changes nothing.
 
 The card asks for the key as well: without it nobody learns that the toolkit is there or what it can do.
 `tasks/get` reads an action's state live (a read task is kept an hour); `tasks/cancel` answers that an action is
