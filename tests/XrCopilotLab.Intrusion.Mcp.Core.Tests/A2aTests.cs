@@ -143,4 +143,19 @@ public sealed class A2aTests : IDisposable
         var trusted = await _handler.HandleAsync(Send(new { skill = "act", action = "block-address", target = "37.101.113.218" }), MainKey, default);
         Assert.Contains("target-refused", trusted["error"]!["message"]!.GetValue<string>());
     }
+
+    [Theory]
+    [InlineData("127.0.0.1", "https", "https://sentinel.example.com/a2a")]
+    [InlineData("203.0.113.9", "https", "http://sentinel.example.com/a2a")]   // not our nginx: the header is ignored
+    [InlineData("127.0.0.1", null, "http://sentinel.example.com/a2a")]
+    public void The_card_url_follows_the_scheme_of_the_hosts_own_nginx(string remote, string? proto, string expected)
+    {
+        var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        http.Request.Scheme = "http";
+        http.Request.Host = new Microsoft.AspNetCore.Http.HostString("sentinel.example.com");
+        http.Connection.RemoteIpAddress = System.Net.IPAddress.Parse(remote);
+        if (proto is not null) http.Request.Headers["X-Forwarded-Proto"] = proto;
+        var card = A2aHandler.Card(A2aEndpoints.BaseUrl(http, new XrCopilotLab.Intrusion.Mcp.Core.Guard.ConnectionOptions()), "1");
+        Assert.Equal(expected, card["url"]!.GetValue<string>());
+    }
 }
