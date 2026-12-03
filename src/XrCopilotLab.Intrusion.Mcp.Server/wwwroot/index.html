@@ -224,6 +224,11 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
       <div class="findings" id="advice"></div>
     </div>
     <p class="muted" id="advice-empty" hidden data-i18n="adviceEmpty">Nessuna proposta o consiglio.</p>
+    <div id="acts-box" hidden>
+      <h2><span data-i18n="actTitle">Azioni degli agenti</span> <span class="muted" id="acts-count" style="text-transform:none;letter-spacing:0"></span></h2>
+      <p class="muted" id="acts-intro"></p>
+      <div class="findings" id="acts"></div>
+    </div>
   </div>
 </section>
 
@@ -515,6 +520,17 @@ const UI = {
     invActor: "Con chi", invActorLine: (n, o) => `${n} ${n === 1 ? "indirizzo" : "indirizzi"} della stessa rete (${o}) nel periodo`,
     invWhat: "Cosa ha fatto", invReputation: "Cosa ne sanno gli altri",
     invNoReputation: "Nessun servizio di reputazione configurato (chiavi INVESTIGATION_* nel .env).",
+    actTitle: "Azioni degli agenti", actCount: (n) => `· ${n}`,
+    actIntro: (l) => `Quello che gli agenti esterni (MCP, REST, A2A) hanno chiesto dopo un'indagine. Livello su questo server: ${l} (AGENT_ACTIONS). Le azioni «persona» le decide qualcuno sul server con sudo xrc-actions approve; per fermare tutto: sudo xrc-actions off --undo-all.`,
+    actLevel_off: "spente", actLevel_evidence: "solo conservare le prove", actLevel_block: "prove e blocco di un singolo attaccante",
+    actSwitchedOff: "Spente a mano con xrc-actions off.", actNoExecutor: "L'esecutore delle azioni non è installato su questo server (rilancia install.sh).",
+    act_keep_evidence: "Conservare le prove", act_block_address: "Bloccare l'indirizzo", act_unblock: "Sbloccare l'indirizzo",
+    act_block_network: "Bloccare la rete dell'hosting", act_report_abuse: "Segnalare all'abuse del provider", act_report_abuseipdb: "Segnalare ad AbuseIPDB",
+    actByAgent: "decide l'agente", actByPerson: "decide una persona", actNotNow: "non possibile ora",
+    ast_queued: "in coda", ast_awaiting_approval: "attende una persona", ast_approved: "approvata", ast_rejected: "rifiutata",
+    ast_applied: "applicata", ast_refused: "rifiutata dall'esecutore", ast_failed: "fallita", ast_undone: "annullata",
+    ast_expired: "scaduta", ast_sent: "inviata", actAgentNote: "Motivo dell'agente (testo non verificato)",
+    actKey: (k, s) => `chiave ${k} · ${s}`, actUntil: (d) => `fino al ${d}`, invActions: "Cosa può chiedere un agente",
     invSteps: "Cosa fare", invAbuseDraft: "Bozza per l'abuse del provider (in inglese: da completare e inviare a mano)",
     invEvidence: "Prove", invEvidenceLine: (n, m, h) => `${n} righe di ${m} eventi · SHA-256 ${h}`, invDownload: "Scarica le prove",
     invCopy: "Copia", invNotes: "Note", invPlaceNote: "La posizione è quella della rete (spesso il datacenter), non della persona.",
@@ -656,6 +672,17 @@ const UI = {
     invActor: "With whom", invActorLine: (n, o) => `${n} ${n === 1 ? "address" : "addresses"} of the same network (${o}) in the period`,
     invWhat: "What it did", invReputation: "What others know",
     invNoReputation: "No reputation service configured (INVESTIGATION_* keys in the .env).",
+    actTitle: "Agents' actions", actCount: (n) => `· ${n}`,
+    actIntro: (l) => `What external agents (MCP, REST, A2A) asked for after an investigation. Level on this server: ${l} (AGENT_ACTIONS). The "person" actions are decided by someone on the server with sudo xrc-actions approve; to stop everything: sudo xrc-actions off --undo-all.`,
+    actLevel_off: "off", actLevel_evidence: "keep evidence only", actLevel_block: "evidence and banning one attacker",
+    actSwitchedOff: "Switched off by hand with xrc-actions off.", actNoExecutor: "The actions' executor is not installed on this server (run install.sh again).",
+    act_keep_evidence: "Keep the evidence", act_block_address: "Block the address", act_unblock: "Unblock the address",
+    act_block_network: "Block the hosting network", act_report_abuse: "Report to the provider's abuse desk", act_report_abuseipdb: "Report to AbuseIPDB",
+    actByAgent: "the agent decides", actByPerson: "a person decides", actNotNow: "not possible now",
+    ast_queued: "queued", ast_awaiting_approval: "waiting for a person", ast_approved: "approved", ast_rejected: "rejected",
+    ast_applied: "applied", ast_refused: "refused by the executor", ast_failed: "failed", ast_undone: "undone",
+    ast_expired: "expired", ast_sent: "sent", actAgentNote: "The agent's reason (unverified text)",
+    actKey: (k, s) => `key ${k} · ${s}`, actUntil: (d) => `until ${d}`, invActions: "What an agent may ask",
     invSteps: "What to do", invAbuseDraft: "Draft for the provider's abuse desk (complete it and send it yourself)",
     invEvidence: "Evidence", invEvidenceLine: (n, m, h) => `${n} lines of ${m} events · SHA-256 ${h}`, invDownload: "Download the evidence",
     invCopy: "Copy", invNotes: "Notes", invPlaceNote: "The place is the network's (often the datacenter), not the person's.",
@@ -1174,6 +1201,42 @@ function drawAdvice(res) {
 }
 setInterval(tickCountdowns, 1000);
 
+// The agents' actions (/api/actions): read-only here. Target, network and detail come from the server; the agent's note
+// and any detail are text from outside: esc() on every field.
+const actName = (id) => { const k = "act_" + String(id).replace(/-/g, "_"); return k in UI.it ? t(k) : String(id); };
+const actStatus = (st) => { const k = "ast_" + String(st).replace(/-/g, "_"); return k in UI.it ? t(k) : String(st); };
+function actOption(o) {
+  const who = t(o.decidedBy === "agent" ? "actByAgent" : "actByPerson");
+  const state = o.status ? ` · <b>${esc(actStatus(o.status))}</b>` : "";
+  const why = o.possible ? "" : ` · <span class="muted">${esc(t("actNotNow"))}: ${esc(o.why || "")}</span>`;
+  return `<div class="step">${esc(actName(o.id))}${o.network ? " " + esc(o.network) : ""}${o.hours ? ` (${esc(o.hours)}h)` : ""} · ${esc(who)}${state}${why}</div>`;
+}
+function actCard(a) {
+  const note = a.agentNote ? `<blockquote class="untrusted"><span class="muted">${t("actAgentNote")}</span><br>${esc(a.agentNote)}</blockquote>` : "";
+  const cmd = a.status === "awaiting-approval" ? codeBlock("sudo xrc-actions approve " + a.id) : a.undo ? codeBlock(a.undo) : "";
+  const until = a.expiresAt && a.status === "applied" ? " · " + esc(t("actUntil", time(a.expiresAt))) : "";
+  return `<div class="finding ${a.status === "failed" || a.status === "refused" ? "High" : "Low"}">
+      <b>${esc(actName(a.action))} ${esc(a.network || a.target)}${a.hours ? ` <span class="muted">${esc(a.hours)}h</span>` : ""}</b>
+      <div class="muted">${esc(t(a.decidedBy === "agent" ? "actByAgent" : "actByPerson"))} · <b>${esc(actStatus(a.status))}</b>${until} · ${esc(ago(a.requestedAt))}</div>
+      ${a.detail ? `<div class="muted">${esc(a.detail)}</div>` : ""}${note}${cmd}
+      <details><summary>${esc(t("actKey", a.requestedBy, a.source))} · ${esc(a.id)}</summary>${esc(a.reason)}</details>
+    </div>`;
+}
+function drawActions(res) {
+  const all = (res && res.actions) || [];
+  const level = res ? t("actLevel_" + (["off", "evidence", "block"].includes(res.level) ? res.level : "off")) : "";
+  $("acts-intro").textContent = res ? t("actIntro", level) + (res.switch ? " " + t("actSwitchedOff") : "") + (res.executorInstalled === false ? " " + t("actNoExecutor") : "") : "";
+  $("acts").innerHTML = all.map(actCard).join("");
+  $("acts-box").hidden = !all.length && !(res && res.level !== "off");
+  $("acts-count").textContent = t("actCount", all.length);
+}
+$("acts").addEventListener("click", async (e) => {
+  const copy = e.target.closest(".cmd-copy");
+  if (!copy) return;
+  const code = copy.parentElement.previousElementSibling;
+  if (code) { try { await navigator.clipboard.writeText(code.textContent); const o = copy.textContent; copy.textContent = t("copied"); setTimeout(() => copy.textContent = o, 1500); } catch { } }
+});
+
 // Copy an advice command, to run on the server. The page makes no other call from here: it is read-only.
 $("advice").addEventListener("click", async (e) => {
   const copy = e.target.closest(".cmd-copy");
@@ -1235,6 +1298,7 @@ function drawInvestigation(inv) {
     ${r ? `<section><h2>${esc(t("invWhat"))}</h2><p>${explain(r) || ""}</p><p class="muted" style="font-size:12px">${esc(types(r.attackTypes))} · ${r.attempts} ${esc(t("thAttempts").toLowerCase())} · ${time(r.firstSeen)} – ${time(r.lastSeen)}</p></section>` : ""}
     <section><h2>${esc(t("invReputation"))}</h2>${rep.length ? rep.map(x => `<div style="margin-top:4px"><span class="rep rep-${esc(x.verdict)}">${esc(x.provider)}: ${esc(x.verdict)}</span> ${esc(x.summary || "")} <span class="muted">${esc((x.labels || []).join(", "))}</span> <a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">↗</a></div>`).join("") : `<p class="muted">${esc(t("invNoReputation"))}</p>`}</section>
     <section><h2>${esc(t("invSteps"))}</h2>${steps}</section>
+    ${(inv.actions || []).length ? `<section><h2>${esc(t("invActions"))}</h2>${inv.actions.map(actOption).join("")}</section>` : ""}
     ${inv.abuseReport ? `<section><h2>${esc(t("invAbuseDraft"))}</h2><p style="font-size:12px"><b>To:</b> ${esc(inv.abuseReport.to.join(", "))}<br><b>Subject:</b> ${esc(inv.abuseReport.subject)}</p><pre>${esc(inv.abuseReport.body)}</pre><button class="btn ghost inv-copy" data-copy="${esc(inv.abuseReport.body)}">${esc(t("invCopy"))}</button></section>` : ""}
     <section><h2>${esc(t("invEvidence"))}</h2><p class="muted" style="font-size:12px">${esc(t("invEvidenceLine", ev.lines.length, ev.events, ev.sha256))}<br>${esc(ev.note || "")}</p>
       <pre>${esc(ev.lines.slice(-30).join("\n"))}</pre><button class="btn inv-download">${esc(t("invDownload"))}</button></section>
@@ -1278,6 +1342,7 @@ async function refresh() {
 async function refreshFixes() {
   if (guard !== "open" || !document.body.classList.contains("page-dasistemare") || document.body.classList.contains("map-only")) return;
   try { last.a = await api("fixes"); drawAdvice(last.a); } catch { }
+  try { last.acts = await api("actions?hours=168"); drawActions(last.acts); } catch { }
 }
 
 // The last sites and addresses the egress filter stopped (or only saw). Domain, address and device are text from the

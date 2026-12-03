@@ -74,6 +74,13 @@ public sealed record InvestigationResult(
 {
     public UntrustedFields Untrusted => Fields;
 
+    /// <summary>
+    /// What an agent could ask for this address (MCP intrusion_act, REST POST /api/actions), each with its risk, who
+    /// decides it at this server's level (AGENT_ACTIONS) and, when it would be refused, why. Filled by the server.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<global::XrCopilotLab.Intrusion.Mcp.Core.Actions.ActionOption>? Actions { get; init; }
+
     public static readonly UntrustedFields Fields = new(
         [.. UntrustedFields.Attacker.Fields, "reverseDns", "registry.name", "registry.registrant", "registry.handle", "registry.abuseEmails",
             "actor.organization", "actor.traits", "reputation[].summary", "reputation[].labels", "evidence.lines", "abuseReport.body",

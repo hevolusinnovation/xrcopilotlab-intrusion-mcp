@@ -1,7 +1,9 @@
+using XrCopilotLab.Intrusion.Mcp.Core.Actions;
 using XrCopilotLab.Intrusion.Mcp.Core.Advice;
 using XrCopilotLab.Intrusion.Mcp.Core.Analysis;
 using XrCopilotLab.Intrusion.Mcp.Core.Guard;
 using XrCopilotLab.Intrusion.Mcp.Core.Queries;
+using XrCopilotLab.Intrusion.Mcp.Server.Actions;
 using XrCopilotLab.Intrusion.Mcp.Server.Advice;
 using XrCopilotLab.Intrusion.Mcp.Core.Fixes;
 using XrCopilotLab.Intrusion.Mcp.Server.Authentication;
@@ -55,7 +57,9 @@ public static class RestApi
             var now = clock.GetUtcNow();
             var queries = await scope.OpenAsync(http.User, Blank(host), now, ct);
             if (queries is null) return Results.NotFound(new { error = $"host '{host}' is not one of this key's hosts", hosts = scope.HostNames(http.User) });
-            return Results.Ok(await investigations.InvestigateAsync(queries, now, queries.Resolve(now, hours ?? 168, since, until), ip.Trim(), outside ?? true, ct));
+            var result = await investigations.InvestigateAsync(queries, now, queries.Resolve(now, hours ?? 168, since, until), ip.Trim(), outside ?? true, ct);
+            // On the host itself: the actions an agent could ask for, and the abuse draft with what the toolkit knows filled in.
+            return Results.Ok(http.RequestServices.GetService<ActionService>() is { } actions ? actions.Enrich(result, now) : result);
         });
 
         // The addresses grouped by who is behind them (network owner, shared traits), worst first.
@@ -141,6 +145,47 @@ public static class RestApi
             store.MarkDone(id, clock.GetUtcNow())
                 ? Results.Ok(new { id = id.Trim(), status = AdviceLimits.StatusDone })
                 : Results.NotFound());
+
+        // The agents' actions: a key with the act role asks, the toolkit checks (level, target, caps) and keeps it; the root
+        // executor applies what an agent may do alone and leaves the rest to a person (sudo xrc-actions approve).
+        var acts = api.MapGroup("/actions");
+
+        acts.MapGet("", (ActionService a, TimeProvider clock, int? hours) => a.List(clock.GetUtcNow(), hours));
+
+        acts.MapGet("/{id}", (string id, ActionService a, TimeProvider clock) =>
+            a.Find(id, clock.GetUtcNow()) is { } view ? Results.Ok(view) : Results.NotFound());
+
+        acts.MapPost("", async (ActionRequest body, HttpContext http, ActionService a, IntrusionQueries q, TimeProvider clock, CancellationToken ct) =>
+        {
+            try
+            {
+                var (view, created) = await a.RequestAsync(http.User, q, body, "api", clock.GetUtcNow(), ct);
+                return Results.Json(view, statusCode: created ? StatusCodes.Status202Accepted : StatusCodes.Status200OK);
+            }
+            catch (ActionRefusedException ex)
+            {
+                return Results.Json(new { error = ex.Message, code = ex.Code }, statusCode: ex.Status);
+            }
+        }).RequireAuthorization(KeyPolicies.Act).AddEndpointFilter(RejectOversized);
+
+        // The abuse report as a package an agent sends with its own mail (recipients from the registry, the toolkit's text,
+        // the evidence as an attachment); then it records the send. Nothing is sent from here.
+        api.MapGet("/ips/{ip}/abuse-report", async (string ip, ActionService a, InvestigationService investigations, IntrusionQueries q,
+            TimeProvider clock, CancellationToken ct) =>
+        {
+            if (!System.Net.IPAddress.TryParse(ip.Trim(), out _)) return Results.BadRequest(new { error = $"'{ip}' is not an IPv4 or IPv6 address" });
+            var now = clock.GetUtcNow();
+            var inv = await investigations.InvestigateAsync(q, now, q.Resolve(now, 168, null, null), ip.Trim(), true, ct);
+            return a.Package(inv, now) is { } package
+                ? Results.Ok(package)
+                : Results.NotFound(new { error = "no abuse report for this address: no abuse desk in the registry, or nothing to report", verdict = inv.Verdict });
+        });
+
+        api.MapPost("/ips/{ip}/abuse-report/sent", (string ip, AbuseSentRequest body, HttpContext http, ActionService a, TimeProvider clock) =>
+        {
+            try { return Results.Ok(a.MarkSent(http.User, ip, body, clock.GetUtcNow())); }
+            catch (ActionRefusedException ex) { return Results.Json(new { error = ex.Message, code = ex.Code }, statusCode: ex.Status); }
+        }).RequireAuthorization(KeyPolicies.Act).AddEndpointFilter(RejectOversized);
 
         // Approved fixes: any key reads the list; only a key with the propose role proposes. Nothing here applies anything:
         // a person approves over SSH with xrc-remediate.

@@ -36,7 +36,9 @@ public sealed class SiteOptions
 }
 
 /// <summary>Where the server is on the page's map, from its public IP. All fields may be null until it is resolved.</summary>
-public sealed record SiteLocation(double? Latitude = null, double? Longitude = null, string? City = null, string? Country = null);
+/// <summary>The server's place, and its public address when the location service said it (the abuse reports quote it).</summary>
+public sealed record SiteLocation(double? Latitude = null, double? Longitude = null, string? City = null, string? Country = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] string? Ip = null);
 
 /// <summary>Resolves and caches the server's own location (its public IP geolocated).</summary>
 public interface ISiteLocation

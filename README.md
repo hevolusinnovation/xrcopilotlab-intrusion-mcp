@@ -55,6 +55,7 @@ flowchart LR
 - [Protecting the AI agent: prompt injection through the logs](#protecting-the-ai-agent-prompt-injection-through-the-logs)
   and [guarding the customer's own AI](#guarding-the-customers-own-ai)
 - [Who is behind an attack: investigating an address](#who-is-behind-an-attack-investigating-an-address)
+- [Letting an agent act after an investigation](#letting-an-agent-act-after-an-investigation)
 - [Fixes: propose over MCP, decide over SSH](#fixes-propose-over-mcp-decide-over-ssh) and
   [connect Claude Desktop](#connect-claude-desktop)
 - [What it reads: the security packages](#what-it-reads-the-security-packages)
@@ -351,10 +352,12 @@ flowchart TB
       PST[Posture checks<br/>configuration, host audit and hardening<br/>vs. attacks: what to fix]
       ADV[Advice inbox<br/>approved in the SOC, shown never applied<br/>checked against the host: still open or fixed]
       FIX[Proposed fixes<br/>stored and shown, never applied here<br/>status from the executor's decisions]
-      API[REST /api · MCP /mcp · monitoring page<br/>X-API-Key, roles query and propose]
+      AQ[Agents' actions<br/>checked: act role · level · real attacker · caps<br/>kept in actions.json, never applied here]
+      API[REST /api · MCP /mcp · monitoring page<br/>X-API-Key, roles query, propose and act]
       ALR[Alerts, opt-in: xrc-alerts<br/>every minute, the last 24 hours<br/>new dangerous address · COMPROMISED · incident<br/>at most 10 an hour, plain text]
     end
     REM[Executor, opt-in: xrc-remediate<br/>root, started by a person over SSH<br/>catalogue fixes only, sandbox, no network<br/>check · apply · verify · roll back<br/>10-minute rollback timer for lockout fixes<br/>boot unit: puts back what a reboot left on trial]
+    AEX[Actions executor: xrc-actions<br/>root, started by a path unit<br/>re-checks with the level in site.env<br/>keep evidence · ban one attacker · unban<br/>network bans and reports: a person approves<br/>xrc-actions off --undo-all]
   end
   XRC[XRCopilotLab agent]
   MCPC[Claude Desktop or another MCP client<br/>key with the propose role]
@@ -389,6 +392,13 @@ flowchart TB
   REM -->|drop-in, sshd -t, reload| SSHD
   REM -->|nginx -t, reload| NGINX
   REM -->|decisions.json| FIX
+  XRC -->|intrusion_act · POST /api/actions<br/>key with the act role| API
+  API --> AQ
+  AQ -->|actions.json, read only| AEX
+  SSHADM -->|sudo xrc-actions<br/>approve · reject · undo · off| AEX
+  AEX -->|xrc-crowdsec block · unblock| CS
+  AEX -->|decisions.jsonl| AQ
+  AQ -. what an agent did alone, with its undo .-> ALR
   API -->|customer's domain or test tunnel<br/>HTTPS, X-API-Key| XRC
   API -->|HTTPS, internal network:<br/>map public, the rest with user and password| CUST
 ```
@@ -638,7 +648,8 @@ its own). Outside the logs, the investigation asks RDAP (`INVESTIGATION_RDAP=off
 (`INVESTIGATION_REVERSE_DNS=off`); the answers are cached 12 hours. On the lab's documentation addresses nothing goes
 out: an invented registry (`abuse@example.net`) shows the whole dossier.
 
-**5. Blocking, decided by a person.** The block steps give a command; nothing runs it but a person over SSH:
+**5. Blocking, decided by a person** (or by an agent, within the limits the customer set: see
+[letting an agent act](#letting-an-agent-act-after-an-investigation)). The block steps give a command a person runs over SSH:
 
 ```bash
 sudo xrc-crowdsec block 203.0.113.0/24 --hours 168 --reason "xrcopilotlab AS64500 WebVulnerabilityScan"
@@ -651,6 +662,69 @@ the VPN and the networks behind its routers, the addresses its peers connect fro
 of them is refused, and so is anything wider than /16 (IPv6 /32) or a private address. The ban is a CrowdSec decision
 that expires by itself (1-720 hours) and is enforced by the firewall only while CrowdSec's bouncer is on
 (`crowdsec-enable-bouncer`).
+
+## Letting an agent act after an investigation
+
+**In plain words:** the investigation says what to do; an external agent (the ALVEO / XRCopilotLab SOC agent, over MCP
+or REST) can now **ask** for it to be done. How far it may go **alone** is the customer's choice, in the `.env`; off by
+default. What it may do alone is small and reversible; everything else waits for a person on the server.
+
+| Action | What it does | Risk | Undo | Who decides |
+|---|---|---|---|---|
+| `keep-evidence` | copies the original log lines of the address (rotated logs too), unchanged, into `/var/lib/xrcopilotlab-actions/evidence/<id>/`, root only, with `SHA256SUMS` | none | — | the agent, from level `evidence` |
+| `block-address` | a CrowdSec ban of **one** address, 1-168 hours (a day for an access provider's line, a week otherwise) | low | `sudo xrc-actions undo <id>`; it also expires | the agent, at level `block` |
+| `unblock` | removes a ban an action put | low | — | the agent, at level `block` |
+| `block-network` | the ban of the hosting network the toolkit found for the address (never wider than /16) | medium | `undo` | **a person** |
+| `report-abuse` | the abuse report, as a package the agent sends with its own mail; the toolkit records the send | cannot be withdrawn | — | **a person** |
+| `report-abuseipdb` | a report on AbuseIPDB with the key already set for investigations (counts and kinds only, no attacker text) | cannot be withdrawn | — | **a person** |
+
+**The levels** (`AGENT_ACTIONS`): `off` (default: every request is refused, 403), `evidence`, `block`. The agent's key
+needs the `act` role (`--act-key` or `INTRUSION_MCP_ACT_KEY`), separate from `propose`.
+
+```bash
+# On the server, once: the level and the agent's key (in a root-only --env-file, never on the command line)
+#   AGENT_ACTIONS=block
+#   INTRUSION_MCP_ACT_KEY=<a long random key, given to the agent>
+sudo ./install.sh --env-file /root/actions.env --with …
+
+sudo xrc-actions status              # every action, its state, what waits for you
+sudo xrc-actions approve <id>        # a person's action: block-network, report-abuse, report-abuseipdb
+sudo xrc-actions reject <id>
+sudo xrc-actions undo <id>           # remove a ban an action put
+sudo xrc-actions off --undo-all      # stop the agents now and remove every ban they put; xrc-actions on to resume
+```
+
+**The agent chooses only whether.** It reads text written by attackers, so it never chooses *against whom*, *to whom*
+or *what*:
+
+- the target is always the attacker's address, accepted only if the toolkit itself counts it as an attacker
+  (`targeted` or `dangerous`, seen in the last 24 hours for a ban and the last 7 days otherwise, never a trusted source,
+  never a private address); `xrc-crowdsec block` checks it once more against the VPN and the trusted networks;
+- the network of `block-network`, the abuse desk and every text come from the toolkit (DB-IP, RDAP, its own draft);
+  the agent's `reason` is kept as its words, shown as untrusted, never used in a command;
+- at most `AGENT_ACTIONS_MAX_PER_HOUR` actions an hour per key (default 20), bans of at most `AGENT_ACTIONS_MAX_HOURS`
+  (default 168); the same `requestId`, or the same action still open on the same address, returns the existing one;
+- the web service only **keeps** the request (`actions.json`, its state directory). A root executor started by a
+  systemd path unit (`xrcopilotlab-actions.path` → `.service`: read-only system, network limited to this host for
+  CrowdSec's local API) checks it again with its own copy of the rules and the level read from `site.env` (a web
+  service taken over cannot pass an agent's request off as a person's), applies it, and writes the outcome to
+  `/var/lib/xrcopilotlab-actions/decisions.jsonl`. A request not run within an hour expires;
+- each action an agent took alone is said on Telegram (if [alerts](#6-alerts-on-the-phone-telegram-optional) are on)
+  with the command that undoes it.
+
+**The faces.** MCP: `intrusion_act`, `intrusion_actions`, `intrusion_abuse_report`, `intrusion_abuse_report_sent`, and
+`actions[]` in `intrusion_investigate` (each action with its risk, who decides it here and, if it would be refused,
+why). REST: `POST /api/actions` (`action`, `target`, `hours?`, `requestId?`, `reason?`: 202 accepted, 200 the existing
+one, 400, 403 role or level off, 409 target refused with the reason, 429 cap), `GET /api/actions?hours=`,
+`GET /api/actions/{id}`, `GET /api/ips/{ip}/abuse-report` (the package: `to`, `subject`, `body` with this server's
+public address and the signature `AGENT_ACTIONS_ABUSE_SIGNATURE` filled in, the evidence as `attachment` with its
+SHA-256, `complete`, and the state of its action), `POST /api/ips/{ip}/abuse-report/sent` (`actionId`, `sentBy`,
+`messageId?`: only an approved report). The page's «Da sistemare» tab lists the agents' actions with the command to
+approve or undo each; nothing on the page acts.
+
+Not yet: the A2A face (an agent card and tasks, with approval as `input-required`), and approving from the SOC
+process instead of SSH (it needs a proof that a person said yes). Not in Docker: there is no systemd there to run the
+executor, so keep `AGENT_ACTIONS=off`.
 
 ---
 
@@ -1763,7 +1837,8 @@ More on the lab (how the firewall logs are produced, what the lab found in the p
 
 These are the **agent's tools**: what XRCopilotLab can ask. All tools are read-only (`readOnlyHint: true`) but
 `intrusion_propose_fix`, which stores a proposal and changes nothing on the host (it needs a key with the `propose`
-role, see [Fixes](#fixes-propose-over-mcp-decide-over-ssh)). Every answer carries `simulated` and the geolocation attribution;
+role, see [Fixes](#fixes-propose-over-mcp-decide-over-ssh)), and `intrusion_act` and `intrusion_abuse_report_sent`
+(the `act` role, see [letting an agent act](#letting-an-agent-act-after-an-investigation)). Every answer carries `simulated` and the geolocation attribution;
 those that can carry the attackers' text (attempts, ip detail, suspicious logins, summary, host activity) also carry
 `untrusted`: which fields are that text, and a note for the AI (see
 [Protecting the AI agent](#protecting-the-ai-agent-prompt-injection-through-the-logs)). The MCP server sends the same
@@ -1779,7 +1854,11 @@ The period is the last 24 hours by default (`hours`, max 720), or `since`/`until
 | `intrusion_suspicious_logins` | Successful SSH logins after repeated failures (Critical) or from an unexpected country (High). |
 | `intrusion_summary` | Totals, by attack type, by country, most targeted closed ports, top attackers, distributed campaigns, suspicious logins, map points (lat/lon/severity/level) for a map, the latest Falco alerts on the host, `byLevel` and `noiseSummary`. `minLevel` (default `targeted`) keeps the noise out of the top attackers and the map points so an agent does not spend its context on it; the totals always count everything. |
 | `intrusion_actors` | The attacking addresses grouped by who is behind them: network owner (AS, organisation, kind) or /24, what they did alike (`traits`), `sameTool`, level, attempts. See [investigating an address](#who-is-behind-an-attack-investigating-an-address). |
-| `intrusion_investigate` | The dossier of one address: owner, reverse DNS, registry (RDAP, abuse e-mail), actor, report, reputation (if keys are set), verdict, steps with the commands a person runs, abuse report draft, evidence with SHA-256. Passive only; `outside=false` keeps it to the logs. |
+| `intrusion_investigate` | The dossier of one address: owner, reverse DNS, registry (RDAP, abuse e-mail), actor, report, reputation (if keys are set), verdict, steps with the commands a person runs, abuse report draft, evidence with SHA-256, and `actions[]` (what an agent could ask, who decides it here, why not). Passive only; `outside=false` keeps it to the logs. |
+| `intrusion_act` | **Writes; needs the `act` role.** Asks for one action on an attacker's address (`keep-evidence`, `block-address`, `unblock`, `block-network`, `report-abuse`, `report-abuseipdb`; `hours`, `requestId`, `reason`). Applied within a minute when the agent may decide it at this level, otherwise waiting for `sudo xrc-actions approve <id>`. See [letting an agent act](#letting-an-agent-act-after-an-investigation). |
+| `intrusion_actions` | The actions agents asked for and their state (`queued`, `awaiting-approval`, `approved`, `applied`, `refused`, `failed`, `undone`, `expired`, `rejected`, `sent`), the level, whether a person switched them off. |
+| `intrusion_abuse_report` | The abuse report as a package to send with the agent's own mail: recipients from the registry, the toolkit's text, the evidence as an attachment with its SHA-256, and the state of its `report-abuse` action. |
+| `intrusion_abuse_report_sent` | **Writes; needs the `act` role.** Records that an approved abuse report was sent (by whom, the message id). |
 | `intrusion_host_activity` | What happened **inside** the server (Falco): each alert with its rule, attack type, severity, account, command, file, and the address it was tied to (`ssh-session` or `web-exploit`) or none. Filters: `attackType`, `unlinkedOnly`. |
 | `intrusion_guardians` | The server's protection as configured now: each guardian with its role, status (ok / stopped / log-unreadable / missing), version, mode (detection or blocking); the TCP ports open to the network; sshd's settings; and how XRCopilotLab reaches the server (the customer's domain, or a temporary test tunnel). |
 | `intrusion_vpn` | The customer's VPN, if there is one: up or down, the public address users connect to, the internal network it opens, and each user (a device, or a branch router with its networks), connected now or when last, from which address and city, and whether that country is expected. No key is ever returned. The agent can propose a revocation; the customer does it with `xrc-vpn`. |
@@ -1794,7 +1873,8 @@ REST, same parameters as query strings: `GET /api/status`, `/api/banned?jail=`, 
 `/api/ips/{ip}?hours=`, `/api/ips/{ip}/investigation?hours=&outside=` (default a week), `/api/actors?hours=&top=&minLevel=`, `/api/suspicious-logins?hours=`, `/api/summary?hours=&top=&minLevel=`, `/api/host-activity?hours=&attackType=&unlinkedOnly=`,
 `/api/guardians`, `/api/vpn`, `/api/audit`, `/api/posture?hours=`, `/api/advice?hours=`, `/api/site` (the server's
 name and place on the map, for the page's public tab), `/api/fixes?hours=`,
-`/api/fixes/catalog`, `/api/fixes/{id}`; and `POST /api/fixes` (role `propose`, the same fields as
+`/api/fixes/catalog`, `/api/fixes/{id}`, `/api/actions?hours=`, `/api/actions/{id}`, `/api/ips/{ip}/abuse-report`;
+`POST /api/actions` and `POST /api/ips/{ip}/abuse-report/sent` (role `act`, see [letting an agent act](#letting-an-agent-act-after-an-investigation)); and `POST /api/fixes` (role `propose`, the same fields as
 `intrusion_propose_fix` in a JSON body, `severity` required: 201 created, 200 the same action already open, 400 invalid, 403 without the
 role, 413 over 16 KB, 503 when the proposals file cannot be saved, so the proposal is refused rather than lost).
 Over REST `minLevel` (`noise`, `targeted`, `dangerous`) is optional and every level comes back without it: the page
@@ -1927,9 +2007,11 @@ configured; `/livez` answers when the process is up. 120 calls per minute per ke
 |---|---|
 | `query` | Read `/api` and `/mcp`, and send approved advice with `POST /api/advice`. The **default**: a key without `Roles` (and the main key, `ApiKeys:Hash`) has this role only, so no existing configuration changes meaning |
 | `propose` | Also propose fixes: `intrusion_propose_fix`, `POST /api/fixes`. It implies `query` |
+| `act` | Also ask for the [bounded actions](#letting-an-agent-act-after-an-investigation) of an investigation (`intrusion_act`, `POST /api/actions`) and record a sent abuse report; what is applied without a person depends on `AGENT_ACTIONS`. It implies `query`. As environment variables (what `--act-key` writes): `ApiKeys__Keys__2__Id=act`, `ApiKeys__Keys__2__Hash=<sha256>`, `ApiKeys__Keys__2__Roles__0=act` |
 
-There is **no role to approve**: no key, API, MCP tool or page button can approve, reject, confirm or undo a fix; only
-a person on the server can, with `xrc-remediate`. An unknown role stops the server at start, so a typo never grants or
+There is **no role to approve**: no key, API, MCP tool or page button can approve, reject, confirm or undo a fix, or
+approve an agent's action that waits for a person; only a person on the server can, with `xrc-remediate` and
+`xrc-actions`. An unknown role stops the server at start, so a typo never grants or
 drops a permission. As environment variables (what `INTRUSION_MCP_PROPOSE_KEY` writes in Docker):
 `ApiKeys__Keys__1__Id=propose`, `ApiKeys__Keys__1__Hash=<sha256>`, `ApiKeys__Keys__1__Roles__0=propose`. A proposal
 records the key's id as its source (`mcp:propose`, `api:propose`).
@@ -2125,6 +2207,7 @@ Options, after `sudo ./install.sh`:
 | `--with a,b,c` | Also installs and configures these guardians: `fail2ban`, `crowdsec`, `suricata`, `falco`, `modsecurity`, `wireguard`, `egressfilter`, `audit`, `remediation`. All in detection mode; UFW is never switched on; `remediation` changes nothing until a person approves a fix |
 | `--new-key` | Replaces the stored key (the old one stops working at once); a propose key stays |
 | `--propose-key` | Stores or replaces a second key with the `propose` role (reads and proposes fixes, never decides them), for [Claude Desktop](#connect-claude-desktop); asked on the terminal or from `INTRUSION_MCP_PROPOSE_KEY` |
+| `--act-key` | Stores or replaces a key with the `act` role, for an external agent that asks for the [bounded actions](#letting-an-agent-act-after-an-investigation) of an investigation; asked on the terminal or from `INTRUSION_MCP_ACT_KEY` |
 | `--env-file FILE` | Reads the variables below from a file of `KEY=value` lines ([`install.env.example`](deploy/linux/install.env.example), in the package): the way to give keys, passwords and the Telegram token without the command line or the shell's history. The file must be root's only (`chmod 600`, else the install stops), outside the package folder (a new package replaces it). Read as data, never run; only the toolkit's own variables are accepted (another name stops the install, naming the line, never its value). A variable already in the environment wins over the file |
 | `--no-dashboard` | No monitoring page (and no nginx site for it) |
 | `--no-start` | Installs everything but starts nothing: for a disk image prepared in advance (the VPN key is then made at the first start) |
@@ -2154,6 +2237,10 @@ Variables, given before the command (`sudo VAR=value ./install.sh …`) or in th
 | `INVESTIGATION_CROWDSEC_CTI_KEY`, `INVESTIGATION_ABUSEIPDB_KEY`, `INVESTIGATION_GREYNOISE_KEY` | — | The free keys of the reputation services an [investigation](#who-is-behind-an-attack-investigating-an-address) asks (**secret**: better in the `--env-file`); each receives only the address investigated. `none` removes one. Written to `site.env`, kept by later runs |
 | `INVESTIGATION_RDAP`, `INVESTIGATION_REVERSE_DNS` | `on` | `off` stops asking the internet registry, or the address's name, during an investigation |
 | `ALERTS_PAGE_URL` | — | The monitoring page's link in each message (`https://…`), or `none` |
+| `AGENT_ACTIONS` | `off` | How far an external agent may go alone: `off`, `evidence` (keep an attacker's original log lines), `block` (also ban one attacker address for up to 7 days). Network bans and reports always wait for a person. See [letting an agent act](#letting-an-agent-act-after-an-investigation). Written to `site.env`, kept |
+| `AGENT_ACTIONS_MAX_PER_HOUR`, `AGENT_ACTIONS_MAX_HOURS` | `20`, `168` | The hourly cap per key, and the longest ban an agent may ask for (1-168) |
+| `AGENT_ACTIONS_ABUSE_SIGNATURE` | — | Who signs the abuse reports agents send (name, company, contact; one line), or `none` |
+| `INTRUSION_MCP_ACT_KEY` | — | The agent's key with the `act` role (**secret**, 24 characters or more): see `--act-key`; only its SHA-256 is stored |
 
 ### What `install.sh` writes on the server
 
@@ -2208,7 +2295,7 @@ service, with `__` for each level: `Policy__AllowedCountries__0=IT`, `Logs__Time
 
 ### The agent's tools
 
-Fifteen tools, the same on MCP (`/mcp`) and REST (`/api`), all read-only but `intrusion_propose_fix`: see
+Twenty-one tools, the same on MCP (`/mcp`) and REST (`/api`), all read-only but `intrusion_propose_fix`, `intrusion_act` and `intrusion_abuse_report_sent`: see
 [the agent's tools](#tools) for what each one answers. In one line each:
 
 | Tool | The question it answers |
@@ -2228,6 +2315,12 @@ Fifteen tools, the same on MCP (`/mcp`) and REST (`/api`), all read-only but `in
 | `intrusion_fix_catalog` | Which fixes can a person have applied here, and how risky is each? |
 | `intrusion_fixes` | What was proposed, what did the person decide, did it work? |
 | `intrusion_propose_fix` | Propose this fix (a person on the server decides). Needs the `propose` role |
+| `intrusion_actors` | Who is behind the attacks, grouped by network owner? |
+| `intrusion_investigate` | Who is behind this address, and what should be done? |
+| `intrusion_act` | Do this to the attacker (alone if the customer allows it, else a person decides). Needs the `act` role |
+| `intrusion_actions` | What did the agents ask for, and what happened? |
+| `intrusion_abuse_report` | What exactly do we send to the network owner's abuse desk? |
+| `intrusion_abuse_report_sent` | We sent it: record it. Needs the `act` role |
 
 ### The programs on the customer's server
 
@@ -2247,6 +2340,7 @@ Fifteen tools, the same on MCP (`/mcp`) and REST (`/api`), all read-only but `in
 | **xrc-vpn** | The command the customer uses to add, revoke and reissue VPN users | `--with wireguard` | PolyForm Noncommercial 1.0.0 |
 | **xrc-audit** | The host audit (the toolkit's own program, as root, read-only) and the command the customer uses to see what changed and accept it; it also reads how the host is kept (updates, firewall rules, certificates, containers) | `--with audit` | PolyForm Noncommercial 1.0.0 |
 | **xrc-remediate** | Reads the proposed fixes and lets a person on the server approve, reject, confirm or undo them; only catalogue fixes, applied by the toolkit's own program as root in a sandbox with no network, with a 10-minute rollback for the risky ones | `--with remediation` | PolyForm Noncommercial 1.0.0 |
+| **xrc-actions** | Shows what external agents asked for after an investigation, lets a person approve, reject or undo it, and switches the agents off; its root executor (started by a systemd path unit) applies what the customer lets agents do alone (`AGENT_ACTIONS`) | always (does nothing while `AGENT_ACTIONS=off`) | PolyForm Noncommercial 1.0.0 |
 | **DB-IP Lite** (optional) | Puts each address on a city, offline | downloaded by the customer | CC BY 4.0 |
 | **systemd**, **iptables/ip6tables** | Run the services; route the VPN to the internal network | the distribution | — |
 

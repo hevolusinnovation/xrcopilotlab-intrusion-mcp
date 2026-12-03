@@ -14,6 +14,9 @@
 #                store (or replace) a second key, with the propose role: it may read and propose fixes, never decide
 #                them (for Claude Desktop through mcp-remote). Asked on the terminal, or read from
 #                INTRUSION_MCP_PROPOSE_KEY (which alone is enough, without the option); only its SHA-256 is stored
+#   --act-key    store (or replace) a key with the act role, for an external agent (ALVEO, MCP or A2A) that asks for
+#                the bounded actions of an investigation (see AGENT_ACTIONS below). Asked on the terminal, or read from
+#                INTRUSION_MCP_ACT_KEY (which alone is enough); only its SHA-256 is stored
 #   --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,egressfilter,audit,remediation
 #                also install and configure these security packages (guardians.sh), idempotently, in detection mode;
 #                wireguard is the customer's VPN (VPN_ENDPOINT, VPN_SUBNET, VPN_PORT, VPN_LAN, VPN_DNS: see guardians.sh),
@@ -61,6 +64,16 @@
 #                       the free keys of the reputation services (each receives the address); none removes one
 #   INVESTIGATION_RDAP  on (default) or off: the internet registry (who owns the network, where abuse goes)
 #   INVESTIGATION_REVERSE_DNS on (default) or off: the address's name
+# What external agents may do alone after an investigation (intrusion_act, POST /api/actions; xrc-actions on the
+# server). Written to site.env (0640), kept by later runs:
+#   AGENT_ACTIONS       off (default): nothing; evidence: keep an attacker's original log lines; block: also ban ONE
+#                       attacker address (targeted or dangerous, seen in the last 24 hours, never trusted) for at most
+#                       7 days, and remove such a ban. Network bans, abuse and AbuseIPDB reports always wait for
+#                       sudo xrc-actions approve. Each action an agent takes alone is said on Telegram with its undo.
+#   AGENT_ACTIONS_MAX_PER_HOUR   at most this many actions an hour per key (default 20)
+#   AGENT_ACTIONS_MAX_HOURS      the longest ban an agent may ask for, 1-168 (default 168)
+#   AGENT_ACTIONS_ABUSE_SIGNATURE  who signs the abuse reports agents send (name, company, contact), or none
+#   INTRUSION_MCP_ACT_KEY        the agent's key (act role): see --act-key
 # Every run records, as root, when it ran and the files it wrote (/var/lib/xrcopilotlab-toolkit: maintenance.log,
 # managed.tsv): the toolkit does not report its own units, nor Falco's alerts on its own accounts and sudoers rule, as an
 # intruder's.
@@ -70,6 +83,7 @@ set -euo pipefail
 START=1
 NEW_KEY=0
 PROPOSE_KEY=0
+ACT_KEY=0
 DASHBOARD=1
 WITH=()
 ENV_FILE_IN=""
@@ -78,6 +92,7 @@ while [[ $# -gt 0 ]]; do
     --no-start) START=0 ;;
     --new-key)  NEW_KEY=1 ;;
     --propose-key) PROPOSE_KEY=1 ;;
+    --act-key) ACT_KEY=1 ;;
     --no-dashboard) DASHBOARD=0 ;;
     --env-file) [[ $# -ge 2 ]] || { echo "--env-file needs a file" >&2; exit 2; }; ENV_FILE_IN="$2"; shift ;;
     --env-file=*) ENV_FILE_IN="${1#--env-file=}" ;;
@@ -102,7 +117,7 @@ OLD_VERSION="$(cat "$APP_DIR/VERSION" 2>/dev/null || true)"
 
 # --env-file: KEY=value lines, read as data (never run as a script), only the toolkit's own settings. A variable already
 # in the environment wins. Errors name the line, never its value (it may be a key or a token).
-ENV_KEYS_RE='^(INTRUSION_MCP_(API_KEY|API_KEY_HASH|PROPOSE_KEY)|PUBLIC_URL|SITE_(TITLE|LOGO)|TRUSTED_SOURCES|CROWDSEC_BOUNCER_COMMUNITY|DASHBOARD_(USER|PASSWORD|ALLOW|PORT)|VPN_[A-Z0-9_]+|SURICATA_INTERFACE|EGRESS_[A-Z0-9_]+|TELEGRAM_(BOT_TOKEN|CHAT_ID)|ALERTS_(LANGUAGE|PAGE_URL)|INVESTIGATION_(CROWDSEC_CTI_KEY|ABUSEIPDB_KEY|GREYNOISE_KEY|RDAP|REVERSE_DNS))$'
+ENV_KEYS_RE='^(INTRUSION_MCP_(API_KEY|API_KEY_HASH|PROPOSE_KEY|ACT_KEY)|PUBLIC_URL|SITE_(TITLE|LOGO)|TRUSTED_SOURCES|CROWDSEC_BOUNCER_COMMUNITY|DASHBOARD_(USER|PASSWORD|ALLOW|PORT)|VPN_[A-Z0-9_]+|SURICATA_INTERFACE|EGRESS_[A-Z0-9_]+|TELEGRAM_(BOT_TOKEN|CHAT_ID)|ALERTS_(LANGUAGE|PAGE_URL)|INVESTIGATION_(CROWDSEC_CTI_KEY|ABUSEIPDB_KEY|GREYNOISE_KEY|RDAP|REVERSE_DNS)|AGENT_ACTIONS(_MAX_PER_HOUR|_MAX_HOURS|_ABUSE_SIGNATURE)?)$'
 load_env_file() {
   local file="$1" line key value n=0
   [[ -f "$file" && -r "$file" ]] || { echo "--env-file: $file not found" >&2; exit 2; }
@@ -153,6 +168,14 @@ done
 for v in INVESTIGATION_RDAP INVESTIGATION_REVERSE_DNS; do
   [[ -z "${!v:-}" || "${!v}" =~ ^(on|off)$ ]] || { echo "$v: on or off" >&2; exit 2; }
 done
+
+# The agents' actions too: a typo must not leave them freer than intended.
+[[ -z "${AGENT_ACTIONS:-}" || "$AGENT_ACTIONS" =~ ^(off|evidence|block)$ ]] || { echo "AGENT_ACTIONS: off, evidence or block" >&2; exit 2; }
+[[ -z "${AGENT_ACTIONS_MAX_PER_HOUR:-}" || "$AGENT_ACTIONS_MAX_PER_HOUR" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "AGENT_ACTIONS_MAX_PER_HOUR: 1 to 999" >&2; exit 2; }
+if [[ -n "${AGENT_ACTIONS_MAX_HOURS:-}" ]]; then
+  [[ "$AGENT_ACTIONS_MAX_HOURS" =~ ^[1-9][0-9]{0,2}$ ]] && (( AGENT_ACTIONS_MAX_HOURS <= 168 )) || { echo "AGENT_ACTIONS_MAX_HOURS: 1 to 168" >&2; exit 2; }
+fi
+[[ -z "${AGENT_ACTIONS_ABUSE_SIGNATURE:-}" || "$AGENT_ACTIONS_ABUSE_SIGNATURE" =~ ^[^[:cntrl:]]{1,200}$ ]] || { echo "AGENT_ACTIONS_ABUSE_SIGNATURE: one line, at most 200 characters" >&2; exit 2; }
 
 # The trusted sources are checked before anything changes: a typo must not leave the office on the map as an attacker.
 TRUSTED_LINES=()
@@ -274,6 +297,18 @@ if [[ $PROPOSE_KEY -eq 1 || -n "${INTRUSION_MCP_PROPOSE_KEY:-}" ]]; then
   echo "propose key: stored (its SHA-256 only)"
 fi
 
+# The act key (ApiKeys:Keys:2, role act): only on request, and only next to the main key.
+if [[ $ACT_KEY -eq 1 || -n "${INTRUSION_MCP_ACT_KEY:-}" ]]; then
+  grep -q '^ApiKeys__Hash=' "$ETC_DIR/env" 2>/dev/null \
+    || { echo "the act key needs the main key first: run install.sh once without --no-start, or give INTRUSION_MCP_API_KEY" >&2; exit 1; }
+  if [[ -n "${INTRUSION_MCP_ACT_KEY:-}" ]]; then AKEY="$INTRUSION_MCP_ACT_KEY"; else read -rsp "Act key (may ask for the agents' actions of AGENT_ACTIONS): " AKEY; echo; fi
+  [[ ${#AKEY} -ge 24 ]] || { echo "the act key must be at least 24 characters" >&2; exit 1; }
+  set_key_lines 'ApiKeys__Keys__2__' 'ApiKeys__Keys__2__Id=act' \
+    "ApiKeys__Keys__2__Hash=$(printf '%s' "$AKEY" | sha256sum | cut -d' ' -f1)" 'ApiKeys__Keys__2__Roles__0=act'
+  unset AKEY
+  echo "act key: stored (its SHA-256 only)"
+fi
+
 # The public address for XRCopilotLab (Connection:PublicUrl), checked before the file is written. The server's place
 # on the map is found automatically from its public IP, so there is nothing to set for it.
 # Replaces the line of $ETC_DIR/site.env that starts with the prefix, keeping the others.
@@ -316,6 +351,15 @@ for pair in RDAP:Rdap REVERSE_DNS:ReverseDns; do
   set_site_line "Investigation__$setting=" "Investigation__$setting=$([[ ${!v} == on ]] && echo true || echo false)"
   echo "investigation: $setting ${!v}"
 done
+# The agents' actions (checked above).
+if [[ -n "${AGENT_ACTIONS:-}" ]]; then set_site_line 'Actions__Level=' "Actions__Level=$AGENT_ACTIONS"; echo "agent actions: $AGENT_ACTIONS"; fi
+[[ -z "${AGENT_ACTIONS_MAX_PER_HOUR:-}" ]] || { set_site_line 'Actions__MaxPerHour=' "Actions__MaxPerHour=$AGENT_ACTIONS_MAX_PER_HOUR"; echo "agent actions: at most $AGENT_ACTIONS_MAX_PER_HOUR an hour"; }
+[[ -z "${AGENT_ACTIONS_MAX_HOURS:-}" ]] || { set_site_line 'Actions__MaxHours=' "Actions__MaxHours=$AGENT_ACTIONS_MAX_HOURS"; echo "agent actions: bans up to $AGENT_ACTIONS_MAX_HOURS hours"; }
+if [[ -n "${AGENT_ACTIONS_ABUSE_SIGNATURE:-}" ]]; then
+  if [[ "$AGENT_ACTIONS_ABUSE_SIGNATURE" == none ]]; then set_site_line 'Actions__AbuseSignature=' 'Actions__AbuseSignature='
+  else set_site_line 'Actions__AbuseSignature=' "Actions__AbuseSignature=$AGENT_ACTIONS_ABUSE_SIGNATURE"; fi
+  echo "agent actions: abuse signature set"
+fi
 # The trusted sources (checked above): all the old lines go, the new ones (if any) take their place.
 if [[ -n "${TRUSTED_SOURCES:-}" ]]; then
   touch "$ETC_DIR/site.env"
@@ -336,6 +380,8 @@ crowdsec_whitelist || true
 install -m 0755 "$HERE/xrc-alerts" /usr/local/sbin/xrc-alerts
 # The local geolocation databases (city and network owner): the command is always there; sudo xrc-geo update fetches them.
 install -m 0755 "$HERE/xrc-geo" /usr/local/sbin/xrc-geo
+# The agents' actions: the executor is always there and does nothing while AGENT_ACTIONS is off and no act key exists.
+actions_setup
 if [[ -f "$ETC_DIR/alerts.env" ]]; then chgrp "$USER_NAME" "$ETC_DIR/alerts.env" && chmod 0640 "$ETC_DIR/alerts.env"; echo "alerts: $ETC_DIR/alerts.env kept"; fi
 # Given in the environment or the --env-file: written there now (checked above); the service starts below with them.
 if [[ -n "$TG_TOKEN${TELEGRAM_CHAT_ID:-}${ALERTS_LANGUAGE:-}${ALERTS_PAGE_URL:-}" ]]; then
@@ -347,6 +393,7 @@ install -m 0644 "$HERE/$SERVICE.service" "$UNIT"
 managed_record "$UNIT"
 if [[ $START -eq 1 ]]; then
   guardians_start "${WITH[@]}"
+  actions_start
   [[ $DASHBOARD -eq 1 ]] && dashboard_start
   systemctl daemon-reload
   systemctl enable "$SERVICE" >/dev/null 2>&1
@@ -366,6 +413,7 @@ if [[ $START -eq 1 ]]; then
 else
   systemctl enable "$SERVICE"
   [[ $DASHBOARD -eq 1 ]] && systemctl enable nginx >/dev/null 2>&1
+  systemctl enable xrcopilotlab-actions.path xrcopilotlab-actions.timer >/dev/null 2>&1 || true
   [[ -f "$ETC_DIR/env" ]] || echo "installed, not started: write $ETC_DIR/env (ApiKeys__Hash=<sha256 of the key>) before the first start"
 fi
 

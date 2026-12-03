@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# xrc-actions: what external agents (MCP intrusion_act, REST POST /api/actions, A2A) asked to do after an investigation.
+# How far they may go alone is the customer's choice, AGENT_ACTIONS in the .env (site.env: Actions__Level):
+#   off       nothing (default)
+#   evidence  an agent may keep the original log lines of an attacker; everything else waits for a person here
+#   block     also ban ONE attacker address for at most 7 days, and remove such a ban
+# Network bans, abuse reports and AbuseIPDB reports always wait for a person. Each action an agent took alone is said
+# on Telegram (xrc-alerts) with the command that undoes it.
+#
+#   xrc-actions status            the actions, their state, what waits for you
+#   xrc-actions approve <id>      apply an action that waits for a person (asks first)
+#   xrc-actions reject <id>       say no to it
+#   xrc-actions undo <id>         remove a ban an action put
+#   xrc-actions off [--undo-all]  switch the agents off now (a file here, read before every action); --undo-all also
+#                                 removes every ban they put
+#   xrc-actions on                back to the level of site.env
+#   xrc-actions run               apply what agents may do alone (xrcopilotlab-actions.service does it by itself)
+#
+# Run as root. Every change runs in a sandboxed transient systemd unit: read-only system, only this tool's state and
+# CrowdSec's block log writable, network limited to this host (CrowdSec's local API).
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 027
+
+if [[ $EUID -ne 0 ]]; then exec sudo -- "$0" "$@"; fi
+
+BIN=/opt/xrcopilotlab-intrusion-mcp/XrCopilotLab.Intrusion.Mcp.Server
+# The same sandbox as xrcopilotlab-actions.service (install.sh writes both from this list).
+SANDBOX=(
+  -p ProtectSystem=strict -p ProtectHome=read-only -p NoNewPrivileges=yes -p PrivateTmp=yes
+  -p IPAddressDeny=any -p IPAddressAllow=localhost
+  -p "ReadWritePaths=/var/lib/xrcopilotlab-actions -/var/lib/xrcopilotlab-crowdsec"
+  -p Environment=PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+)
+
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+decide() {
+  systemd-run --wait --pipe --collect --quiet "${SANDBOX[@]}" \
+    "$BIN" actions "$@" --by "${SUDO_USER:-root} via xrc-actions"
+}
+
+verb="${1:-status}"
+case "$verb" in
+  status) [[ $# -le 1 ]] || usage; exec "$BIN" actions status ;;
+  approve)
+    [[ $# -eq 2 ]] || usage
+    "$BIN" actions status | grep -A3 "^$2 " || { echo "Nessuna azione $2."; exit 1; }
+    read -r -p "Procedo? [s/N] " answer
+    [[ "$answer" =~ ^[sS]$ ]] || { echo "Nulla è stato cambiato."; exit 1; }
+    decide approve "$2" ;;
+  reject|undo) [[ $# -eq 2 ]] || usage; decide "$verb" "$2" ;;
+  off)
+    [[ $# -le 2 ]] || usage
+    if [[ $# -eq 2 ]]; then [[ "$2" == --undo-all ]] || usage; decide off --undo-all; else decide off; fi ;;
+  on|run) [[ $# -eq 1 ]] || usage; decide "$verb" ;;
+  *) usage ;;
+esac

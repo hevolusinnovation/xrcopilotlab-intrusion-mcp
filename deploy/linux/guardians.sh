@@ -1059,6 +1059,75 @@ UNIT
   echo "remediation: installed. Proposed fixes wait for you: xrc-remediate status, then xrc-remediate approve <id> or reject <id>"
 }
 
+# The agents' actions (AGENT_ACTIONS): xrc-actions and its root executor. The web service, unprivileged, only writes
+# what agents asked into its own actions.json; a path unit starts the executor when that file changes (a timer every 5
+# minutes also expires stale requests). The executor re-checks each action with its own rules and the level in
+# site.env, applies it with xrc-crowdsec, and appends the outcome to /var/lib/xrcopilotlab-actions/decisions.jsonl,
+# which the service reads (the setgid directory gives it the service's group). Its sandbox is xrc-actions' (no
+# network but this host's, for CrowdSec's local API on 127.0.0.1:8080).
+ACTIONS_UNIT=/etc/systemd/system/xrcopilotlab-actions.service
+ACTIONS_PATH=/etc/systemd/system/xrcopilotlab-actions.path
+ACTIONS_TIMER=/etc/systemd/system/xrcopilotlab-actions.timer
+
+actions_setup() {
+  local user=xrcopilot-intrusion
+  id -u "$user" >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin "$user"
+  install -m 0755 "$HERE/xrc-actions" /usr/local/sbin/xrc-actions
+  install -d -m 2750 -o root -g "$user" /var/lib/xrcopilotlab-actions
+  cat > "$ACTIONS_UNIT" <<'UNIT'
+[Unit]
+Description=XRCopilotLab agents' actions: apply what agents may do alone (AGENT_ACTIONS)
+ConditionPathExists=/var/lib/xrcopilotlab-actions
+
+[Service]
+Type=oneshot
+ExecStart=/opt/xrcopilotlab-intrusion-mcp/XrCopilotLab.Intrusion.Mcp.Server actions run
+# sandbox: begin
+ProtectSystem=strict
+ProtectHome=read-only
+NoNewPrivileges=yes
+PrivateTmp=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+ReadWritePaths=/var/lib/xrcopilotlab-actions -/var/lib/xrcopilotlab-crowdsec
+Environment=PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+# sandbox: end
+UNIT
+  cat > "$ACTIONS_PATH" <<'UNIT'
+[Unit]
+Description=XRCopilotLab agents' actions: start the executor when an agent asks
+
+[Path]
+PathChanged=/var/lib/xrcopilotlab-intrusion-mcp/actions.json
+Unit=xrcopilotlab-actions.service
+
+[Install]
+WantedBy=paths.target
+UNIT
+  cat > "$ACTIONS_TIMER" <<'UNIT'
+[Unit]
+Description=XRCopilotLab agents' actions: expire stale requests, catch a missed start
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=xrcopilotlab-actions.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+  managed_record "$ACTIONS_UNIT"
+  managed_record "$ACTIONS_PATH"
+  managed_record "$ACTIONS_TIMER"
+}
+
+# Called by install.sh once systemd is up (not with --no-start).
+actions_start() {
+  systemctl daemon-reload
+  systemctl enable --now xrcopilotlab-actions.path xrcopilotlab-actions.timer >/dev/null 2>&1 \
+    || echo "agent actions: the executor's units did not start: systemctl status xrcopilotlab-actions.path" >&2
+}
+
 # The start of whatever was configured; called by install.sh once systemd is up (not with --no-start).
 guardians_start() {
   local g
