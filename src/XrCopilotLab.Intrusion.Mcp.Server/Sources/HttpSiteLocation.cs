@@ -52,7 +52,9 @@ public sealed class HttpSiteLocation : ISiteLocation, IDisposable
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
             var r = doc.RootElement;
-            return new SiteLocation(Num(r, "latitude"), Num(r, "longitude"), Str(r, "city"), Str(r, "country"));
+            var ip = Str(r, "ip");
+            return new SiteLocation(Num(r, "latitude"), Num(r, "longitude"), Str(r, "city"), Str(r, "country"),
+                ip is not null && System.Net.IPAddress.TryParse(ip, out _) ? ip : null);
         }
         catch (Exception ex)
         {
@@ -81,7 +83,10 @@ public sealed class HttpSiteLocation : ISiteLocation, IDisposable
                 var lon = Num(r, "longitude") ?? Num(r, "lon");
                 var city = Str(r, "city") ?? Str(r, "cityName");
                 var country = Str(r, "country_name") ?? Str(r, "country") ?? Str(r, "countryName");
-                if (lat is not null || city is not null) return new SiteLocation(lat, lon, city, country);
+                // The caller's own address (ipwho.is, ipapi.co: ip; ip-api.com: query): only a valid public one is kept.
+                var ip = Str(r, "ip") ?? Str(r, "query");
+                if (ip is not null && !System.Net.IPAddress.TryParse(ip, out _)) ip = null;
+                if (lat is not null || city is not null) return new SiteLocation(lat, lon, city, country, ip);
             }
             catch (Exception ex)
             {

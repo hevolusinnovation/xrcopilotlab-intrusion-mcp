@@ -89,8 +89,11 @@ public static class KeyRoles
     public const string Ingest = "ingest";
     public const string Propose = "propose";
 
+    /// <summary>May ask for the bounded actions of an investigation (block one attacker, keep evidence...): see Actions:Level.</summary>
+    public const string Act = "act";
+
     /// <summary>Roles a read key may carry. There is deliberately no approve role: approval is a person over SSH.</summary>
-    public static readonly IReadOnlySet<string> ReadKeyRoles = new HashSet<string> { Query, Propose };
+    public static readonly IReadOnlySet<string> ReadKeyRoles = new HashSet<string> { Query, Propose, Act };
 }
 
 public static class KeyPolicies
@@ -98,4 +101,5 @@ public static class KeyPolicies
     public const string Query = "query";
     public const string Propose = "propose";
     public const string Ingest = "ingest";
+    public const string Act = "act";
 }

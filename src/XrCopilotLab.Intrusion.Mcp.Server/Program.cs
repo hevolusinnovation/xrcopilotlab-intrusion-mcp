@@ -16,6 +16,7 @@ using XrCopilotLab.Intrusion.Mcp.Core.Queries;
 using XrCopilotLab.Intrusion.Mcp.Core.Simulation;
 using XrCopilotLab.Intrusion.Mcp.Core.Sources;
 using XrCopilotLab.Intrusion.Mcp.Server;
+using XrCopilotLab.Intrusion.Mcp.Server.Actions;
 using XrCopilotLab.Intrusion.Mcp.Server.Advice;
 using XrCopilotLab.Intrusion.Mcp.Server.Alerts;
 using XrCopilotLab.Intrusion.Mcp.Server.Agent;
@@ -37,6 +38,8 @@ if (args is ["remediate", ..]) return RemediateCommand.Run(args[1..], Console.Ou
 if (args is ["egress", ..]) return EgressCommand.Run(args[1..], Console.Out);
 // CrowdSec's whitelist of the trusted sources: written by install.sh (... crowdsec whitelist).
 if (args is ["crowdsec", ..]) return CrowdsecCommand.Run(args[1..], Console.Out, Console.Error);
+// The agents' actions, as root: started by xrcopilotlab-actions.service when actions.json changes, or by xrc-actions.
+if (args is ["actions", ..]) return XrCopilotLab.Intrusion.Mcp.Server.Actions.ActionsCommand.Run(args[1..], Console.Out);
 // One test message with the alerts' configuration (sudo xrc-alerts test): the service exposes nothing to send one.
 if (args is ["alerts", ..]) return AlertsCommand.Run(args[1..], Console.Out);
 
@@ -90,6 +93,7 @@ builder.Services.AddAuthorization(o =>
 {
     o.AddPolicy(KeyPolicies.Query, p => p.AddAuthenticationSchemes(ApiKeyAuthenticationHandler.SchemeName).RequireClaim(KeyClaims.Role, KeyRoles.Query));
     o.AddPolicy(KeyPolicies.Propose, p => p.AddAuthenticationSchemes(ApiKeyAuthenticationHandler.SchemeName).RequireClaim(KeyClaims.Role, KeyRoles.Propose));
+    o.AddPolicy(KeyPolicies.Act, p => p.AddAuthenticationSchemes(ApiKeyAuthenticationHandler.SchemeName).RequireClaim(KeyClaims.Role, KeyRoles.Act));
     o.AddPolicy(KeyPolicies.Ingest, p => p.AddAuthenticationSchemes(ApiKeyAuthenticationHandler.SchemeName).RequireClaim(KeyClaims.Role, KeyRoles.Ingest));
     o.DefaultPolicy = o.GetPolicy(KeyPolicies.Query)!;
 });
@@ -196,6 +200,24 @@ if (!server.IsCollector)
 builder.Services.AddSingleton(builder.Configuration.GetSection(InvestigationOptions.SectionName).Get<InvestigationOptions>() ?? new InvestigationOptions());
 builder.Services.AddSingleton(sp => new InvestigationService(sp.GetRequiredService<InvestigationOptions>(), InvestigationService.CreateClient(),
     sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<InvestigationService>>()));
+// The agents' actions (Actions:Level, AGENT_ACTIONS): accepted and kept here, applied by the root executor. Only on
+// the host itself: a collector has no host to act on. A wrong level stops the start.
+if (!server.IsCollector)
+{
+    var actionOptions = builder.Configuration.GetSection(ActionOptions.SectionName).Get<ActionOptions>() ?? new ActionOptions();
+    try { _ = actionOptions.ConfiguredLevel; }
+    catch (InvalidOperationException ex)
+    {
+        Console.Error.WriteLine($"error: {ex.Message}. Fix /etc/xrcopilotlab-intrusion-mcp/site.env (or AGENT_ACTIONS at install) and restart.");
+        return 1;
+    }
+    builder.Services.AddSingleton(actionOptions);
+    builder.Services.AddSingleton(sp => new ActionService(actionOptions, sp.GetRequiredService<InvestigationService>(),
+        sp.GetRequiredService<InvestigationOptions>(), sp.GetRequiredService<ILogger<ActionService>>(), sp.GetService<ISiteLocation>()));
+    builder.Services.AddHostedService(sp => new ActionWatcher(sp.GetRequiredService<ActionService>(), sp.GetRequiredService<IntrusionQueries>(),
+        sp.GetRequiredService<InvestigationOptions>(), sp.GetRequiredService<AlertOptions>(), sp.GetRequiredService<IAlertSender>(),
+        InvestigationService.CreateClient(), sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<ActionWatcher>>()));
+}
 builder.Services.AddScoped<IntrusionTools>();
 
 // Stateless HTTP transport: nothing is kept between calls, so the Container App scales to zero.
