@@ -137,3 +137,12 @@ Il cliente ha scelto **protezione sempre al massimo** e **nessuna chiave in più
 - niente `INTRUSION_MCP_ACT_KEY` / `--act-key`: la chiave principale ha sempre il ruolo `act`; la chiave della pagina e
   quella `propose` no. install.sh toglie la chiave `act` separata e il vecchio livello da un'installazione precedente;
 - la firma delle segnalazioni si chiama `ABUSE_REPORT_SIGNATURE`; senza esecutore (Docker) ogni richiesta è rifiutata (503).
+
+## A2A (parte 3, 2026-12-03)
+
+Fatto a mano, senza SDK: il pacchetto `A2A` per .NET è solo in preview (1.0.0-preview4) e la parte usata è piccola.
+Scheda agente su `/.well-known/agent-card.json` (senza chiave), JSON-RPC su `/a2a` (`X-API-Key`): `message/send` con una
+parte `data` `{skill, ...}` (`investigate`, `actors`, `act`, `abuse-report`, `abuse-report-sent`; nessun testo libero),
+`tasks/get`, `tasks/cancel` (sempre "non annullabile": si usa `unblock` o una persona). Il task di `act` è l'azione
+(`act-…`), lo stato segue l'esecutore (`working`, `input-required`, `completed`, `failed`, `rejected`, `canceled`);
+il `messageId` è il `requestId`.

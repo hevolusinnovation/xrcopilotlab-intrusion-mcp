@@ -16,6 +16,7 @@ using XrCopilotLab.Intrusion.Mcp.Core.Queries;
 using XrCopilotLab.Intrusion.Mcp.Core.Simulation;
 using XrCopilotLab.Intrusion.Mcp.Core.Sources;
 using XrCopilotLab.Intrusion.Mcp.Server;
+using XrCopilotLab.Intrusion.Mcp.Server.A2a;
 using XrCopilotLab.Intrusion.Mcp.Server.Actions;
 using XrCopilotLab.Intrusion.Mcp.Server.Advice;
 using XrCopilotLab.Intrusion.Mcp.Server.Alerts;
@@ -272,6 +273,8 @@ app.MapGet("/logo", () => Results.File(brand.LogoPath, brand.LogoContentType)).A
 
 app.MapMcp("/mcp").RequireAuthorization(KeyPolicies.Query);
 app.MapRestApi(server.IsCollector);
+// A2A: the same services for an agent-to-agent client, no AI on the server (agent card + JSON-RPC at /a2a).
+app.MapA2a();
 if (server.IsCollector) app.MapIngest();
 
 app.Logger.LogInformation("Intrusion MCP server: mode {Mode}, {Keys} read key(s), {Agents} agent key(s)",

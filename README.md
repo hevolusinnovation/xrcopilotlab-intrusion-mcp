@@ -353,7 +353,7 @@ flowchart TB
       ADV[Advice inbox<br/>approved in the SOC, shown never applied<br/>checked against the host: still open or fixed]
       FIX[Proposed fixes<br/>stored and shown, never applied here<br/>status from the executor's decisions]
       AQ[Agents' actions<br/>checked: act role · level · real attacker · caps<br/>kept in actions.json, never applied here]
-      API[REST /api · MCP /mcp · monitoring page<br/>X-API-Key, roles query, propose and act]
+      API[REST /api · MCP /mcp · A2A /a2a · monitoring page<br/>X-API-Key, roles query, propose and act]
       ALR[Alerts, opt-in: xrc-alerts<br/>every minute, the last 24 hours<br/>new dangerous address · COMPROMISED · incident<br/>at most 10 an hour, plain text]
     end
     REM[Executor, opt-in: xrc-remediate<br/>root, started by a person over SSH<br/>catalogue fixes only, sandbox, no network<br/>check · apply · verify · roll back<br/>10-minute rollback timer for lockout fixes<br/>boot unit: puts back what a reboot left on trial]
@@ -392,7 +392,7 @@ flowchart TB
   REM -->|drop-in, sshd -t, reload| SSHD
   REM -->|nginx -t, reload| NGINX
   REM -->|decisions.json| FIX
-  XRC -->|intrusion_act · POST /api/actions<br/>key with the act role| API
+  XRC -->|intrusion_act · POST /api/actions · A2A act<br/>the main key| API
   API --> AQ
   AQ -->|actions.json, read only| AEX
   SSHADM -->|sudo xrc-actions<br/>approve · reject · undo · off| AEX
@@ -716,8 +716,29 @@ SHA-256, `complete`, and the state of its action), `POST /api/ips/{ip}/abuse-rep
 `messageId?`: only an approved report). The page's «Da sistemare» tab lists the agents' actions with the command to
 approve or undo each; nothing on the page acts.
 
-Not yet: the A2A face (an agent card and tasks, with approval as `input-required`), and approving from the SOC
-process instead of SSH (it needs a proof that a person said yes). Not in Docker: there is no systemd there to run the
+**A2A** (agent to agent, protocol 0.3, JSON-RPC), for an orchestrator that speaks A2A rather than MCP. No AI on the
+server: the agent reads no free text, every message carries a data part with a skill and its arguments.
+
+| Skill | Data | The task |
+|---|---|---|
+| `investigate` | `ip`, `hours?` | `completed`, the dossier (with `actions[]`) as an artifact |
+| `actors` | `hours?`, `top?`, `minLevel?` | `completed`, the actors |
+| `act` | `action`, `target`, `hours?`, `reason?` | the action itself (its id is `act-…`): `working` while the executor applies it, `input-required` while it waits for `sudo xrc-actions approve`, then `completed`, `failed`, `rejected` or `canceled` (undone). The message id is the request id: the same message sent again is the same task |
+| `abuse-report` | `ip` | `completed`, the package to send |
+| `abuse-report-sent` | `ip`, `actionId`, `sentBy?`, `messageId?` | the report-abuse task, now `completed` |
+
+```bash
+curl https://<server>/intrusion-mcp/.well-known/agent-card.json          # the agent card, no key
+curl -H "X-API-Key: $KEY" https://<server>/intrusion-mcp/a2a -d '{"jsonrpc":"2.0","id":1,"method":"message/send",
+  "params":{"message":{"messageId":"soc-42","parts":[{"kind":"data","data":{"skill":"act","action":"block-address","target":"203.0.113.7"}}]}}}'
+```
+
+`tasks/get` reads an action's state live (a read task is kept an hour); `tasks/cancel` answers that an action is
+undone with `unblock` or by a person; no streaming, no push notifications. The same key as MCP and REST: the main key
+acts, the page's key and the `propose` key only read. The SDK for .NET is still a preview, so the few methods are
+written in the toolkit itself.
+
+Not yet: approving from the SOC process instead of SSH (it needs a proof that a person said yes). Not in Docker: there is no systemd there to run the
 executor, so every request is refused there (503).
 
 ---
@@ -1871,6 +1892,8 @@ name and place on the map, for the page's public tab), `/api/fixes?hours=`,
 `POST /api/actions` and `POST /api/ips/{ip}/abuse-report/sent` (role `act`, see [letting an agent act](#letting-an-agent-act-after-an-investigation)); and `POST /api/fixes` (role `propose`, the same fields as
 `intrusion_propose_fix` in a JSON body, `severity` required: 201 created, 200 the same action already open, 400 invalid, 403 without the
 role, 413 over 16 KB, 503 when the proposals file cannot be saved, so the proposal is refused rather than lost).
+A2A: the agent card at `/.well-known/agent-card.json` and JSON-RPC at `POST /a2a` with the skills `investigate`,
+`actors`, `act`, `abuse-report`, `abuse-report-sent` (see [letting an agent act](#letting-an-agent-act-after-an-investigation)).
 Over REST `minLevel` (`noise`, `targeted`, `dangerous`) is optional and every level comes back without it: the page
 hides the noise on the map by itself and still counts it; an unknown name is a 400.
 
