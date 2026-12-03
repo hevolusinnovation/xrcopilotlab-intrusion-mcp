@@ -277,7 +277,7 @@ public sealed class GuardQueries(IHostInspector inspector, IntrusionQueries intr
             return new ConnectionInfo("tunnel", tunnel, tunnel + "/api", tunnel + "/mcp", true, tunnel,
                 "A temporary test address (Dev Tunnels): it changes if the tunnel is recreated. Set Connection:PublicUrl to the customer's domain for production.");
         return new ConnectionInfo("local", null, null, null, false, null,
-            "No public address: XRCopilotLab cannot reach this server yet. Publish it on the customer's domain (Connection:PublicUrl) or open a test tunnel.");
+            "No public address: XRCopilotLab cannot reach this server yet. Set the server's public address with install.sh PUBLIC_URL=https://… (Connection:PublicUrl).");
     }
 
     public static string StatusOf(GuardianFacts g) =>
