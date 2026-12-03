@@ -13,8 +13,10 @@ using XrCopilotLab.Intrusion.Mcp.Server.Investigation;
 namespace XrCopilotLab.Intrusion.Mcp.Server.Actions;
 
 /// <summary>
-/// The <c>Actions</c> section (AGENT_ACTIONS* in the .env, written to site.env): how far agents may go alone. Off by
-/// default. <c>DecisionsPath</c> and <c>SwitchPath</c> are the root executor's (xrc-actions), read only.
+/// The <c>Actions</c> section. There is no level to choose: agents always keep evidence and ban one real attacker alone
+/// (the highest level); network bans and reports always wait for a person; only a person's emergency switch
+/// (<c>sudo xrc-actions off</c>, the file <c>SwitchPath</c>) stops them. <c>DecisionsPath</c> and <c>SwitchPath</c> are
+/// the root executor's (xrc-actions), read only.
 /// </summary>
 public sealed class ActionOptions
 {
@@ -22,23 +24,17 @@ public sealed class ActionOptions
     public const string DefaultDecisions = "/var/lib/xrcopilotlab-actions/decisions.jsonl";
     public const string DefaultSwitch = "/var/lib/xrcopilotlab-actions/level";
 
-    /// <summary>off, evidence or block (AGENT_ACTIONS).</summary>
-    public string Level { get; set; } = "off";
-
     public int MaxPerHour { get; set; } = 20;
     public int MaxHours { get; set; } = ActionLimits.CeilingHours;
     public string? StorePath { get; set; }
     public string DecisionsPath { get; set; } = DefaultDecisions;
     public string SwitchPath { get; set; } = DefaultSwitch;
 
-    /// <summary>Who signs the abuse reports (AGENT_ACTIONS_ABUSE_SIGNATURE): name, company, contact. Empty: the sender fills it in.</summary>
+    /// <summary>Who signs the abuse reports (ABUSE_REPORT_SIGNATURE): name, company, contact. Empty: the sender fills it in.</summary>
     public string? AbuseSignature { get; set; }
 
     public int MaxItems { get; set; } = ActionLedger.DefaultMaxItems;
 
-    /// <summary>A wrong level stops the start, with its name: a typo must not leave the agents freer than intended.</summary>
-    public ActionLevel ConfiguredLevel => ActionLevels.Parse(Level)
-        ?? throw new InvalidOperationException($"Actions:Level '{Level}' is not one of off, evidence, block (AGENT_ACTIONS)");
 }
 
 public sealed record ActionsResult(string Level, bool Switch, bool ExecutorInstalled, IReadOnlyList<ActionView> Actions)
@@ -101,7 +97,8 @@ public sealed class ActionService
         }
     }
 
-    public ActionLevel Level => SwitchedOff ? ActionLevel.Off : _options.ConfiguredLevel;
+    /// <summary>Always the highest level, unless a person pulled the emergency switch.</summary>
+    public ActionLevel Level => SwitchedOff ? ActionLevel.Off : ActionLevel.Block;
 
     public ActionLimits Limits => new(Level, _options.MaxPerHour, _options.MaxHours);
 
@@ -117,7 +114,13 @@ public sealed class ActionService
         DateTimeOffset now, CancellationToken ct)
     {
         if (!user.HasClaim(KeyClaims.Role, KeyRoles.Act))
-            throw new ActionRefusedException(403, "role", "this key cannot ask for actions: use a key with the act role (INTRUSION_MCP_ACT_KEY)");
+            throw new ActionRefusedException(403, "role", "this key can only read: the server's main key asks for actions");
+        // A person pulled the emergency switch: no key may act, and that is what the agent should be told.
+        if (Level == ActionLevel.Off)
+            throw new ActionRefusedException(403, ActionRefusals.Off, "agent actions were switched off on this server by a person (xrc-actions off): propose the step to a person");
+        // Without the executor (Docker, or an install that has not run yet) an action would be kept and never applied.
+        if (!ExecutorInstalled)
+            throw new ActionRefusedException(503, "no-executor", "the actions' executor is not installed on this server (install.sh): nothing can be applied here");
         var action = (body.Action ?? "").Trim().ToLowerInvariant();
         var target = (body.Target ?? "").Trim();
         var requestId = string.IsNullOrWhiteSpace(body.RequestId) ? Guid.NewGuid().ToString("N") : body.RequestId.Trim();
@@ -217,7 +220,7 @@ public sealed class ActionService
     public ActionView MarkSent(ClaimsPrincipal user, string ip, AbuseSentRequest body, DateTimeOffset now)
     {
         if (!user.HasClaim(KeyClaims.Role, KeyRoles.Act))
-            throw new ActionRefusedException(403, "role", "this key cannot record actions: use a key with the act role");
+            throw new ActionRefusedException(403, "role", "this key can only read: the server's main key records a sent report");
         var id = (body.ActionId ?? "").Trim();
         if (_ledger.Find(id) is not { } action || action.Action != ActionIds.ReportAbuse || action.Target != ip.Trim())
             throw new ActionRefusedException(404, "not-found", $"no report-abuse action {id} for {ip}");

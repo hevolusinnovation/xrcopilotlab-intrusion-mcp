@@ -232,13 +232,16 @@ public sealed class AgentActionTests : IDisposable
     }
 
     [Fact]
-    public void The_executor_refuses_what_site_env_does_not_allow_even_if_the_service_says_agent()
+    public void The_executor_refuses_a_persons_action_even_if_the_service_says_agent()
     {
-        // The web service (unprivileged) claims an agent may block a network, and that the level is block: site.env says evidence.
-        var p = Setup("evidence", Action("act-0000000000b1"), Action("act-0000000000b2", ActionIds.BlockNetwork, network: "203.0.113.0/24", request: "n"));
+        // The web service (unprivileged) claims an agent may block a network alone, and even writes a level into site.env:
+        // the executor's own rules say a person decides it, whatever the files say.
+        var p = Setup("block", Action("act-0000000000b2", ActionIds.BlockNetwork, network: "203.0.113.0/24", request: "n"),
+            Action("act-0000000000b3", ActionIds.ReportAbuse, hours: null, request: "r"));
         var host = new FakeHostSystem();
         Assert.Equal(0, Exec(p, host, Now.AddMinutes(1), null, out _, "run"));
         Assert.Empty(host.Ran);
+        Assert.Equal(2, Decisions(p).Count);
         Assert.All(Decisions(p), d => Assert.Equal(ActionStatuses.Refused, d.Status));
     }
 
@@ -327,9 +330,13 @@ public sealed class AgentActionTests : IDisposable
         queries = new IntrusionQueries(new SimulatedLogSource(new SimulationOptions()), new SyntheticGeo(), new IntrusionPolicy());
         var investigations = new InvestigationService(new InvestigationOptions { Rdap = false, ReverseDns = false }, new HttpClient(), TimeProvider.System,
             NullLogger<InvestigationService>.Instance);
+        // The executor is installed (its state directory exists); "off" is a person's emergency switch.
+        Directory.CreateDirectory(Path.Combine(_dir, "svc-state"));
+        if (level == "off") File.WriteAllText(Path.Combine(_dir, "svc-state", "level"), "off\n");
+        else if (File.Exists(Path.Combine(_dir, "svc-state", "level"))) File.Delete(Path.Combine(_dir, "svc-state", "level"));
         return new ActionService(new ActionOptions
         {
-            Level = level, StorePath = Path.Combine(_dir, "svc", "actions.json"),
+            StorePath = Path.Combine(_dir, "svc", "actions.json"),
             DecisionsPath = Path.Combine(_dir, "svc-state", "decisions.jsonl"), SwitchPath = Path.Combine(_dir, "svc-state", "level"),
         }, investigations, new InvestigationOptions(), NullLogger<ActionService>.Instance);
     }

@@ -200,17 +200,11 @@ if (!server.IsCollector)
 builder.Services.AddSingleton(builder.Configuration.GetSection(InvestigationOptions.SectionName).Get<InvestigationOptions>() ?? new InvestigationOptions());
 builder.Services.AddSingleton(sp => new InvestigationService(sp.GetRequiredService<InvestigationOptions>(), InvestigationService.CreateClient(),
     sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<InvestigationService>>()));
-// The agents' actions (Actions:Level, AGENT_ACTIONS): accepted and kept here, applied by the root executor. Only on
-// the host itself: a collector has no host to act on. A wrong level stops the start.
+// The agents' actions: accepted and kept here, applied by the root executor (always the highest level: evidence and a
+// ban of one real attacker alone, the rest by a person; xrc-actions off stops them). Only on the host itself.
 if (!server.IsCollector)
 {
     var actionOptions = builder.Configuration.GetSection(ActionOptions.SectionName).Get<ActionOptions>() ?? new ActionOptions();
-    try { _ = actionOptions.ConfiguredLevel; }
-    catch (InvalidOperationException ex)
-    {
-        Console.Error.WriteLine($"error: {ex.Message}. Fix /etc/xrcopilotlab-intrusion-mcp/site.env (or AGENT_ACTIONS at install) and restart.");
-        return 1;
-    }
     builder.Services.AddSingleton(actionOptions);
     builder.Services.AddSingleton(sp => new ActionService(actionOptions, sp.GetRequiredService<InvestigationService>(),
         sp.GetRequiredService<InvestigationOptions>(), sp.GetRequiredService<ILogger<ActionService>>(), sp.GetService<ISiteLocation>()));

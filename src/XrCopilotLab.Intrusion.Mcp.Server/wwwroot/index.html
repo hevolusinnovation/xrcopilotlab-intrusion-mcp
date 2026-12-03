@@ -521,8 +521,7 @@ const UI = {
     invWhat: "Cosa ha fatto", invReputation: "Cosa ne sanno gli altri",
     invNoReputation: "Nessun servizio di reputazione configurato (chiavi INVESTIGATION_* nel .env).",
     actTitle: "Azioni degli agenti", actCount: (n) => `· ${n}`,
-    actIntro: (l) => `Quello che gli agenti esterni (MCP, REST, A2A) hanno chiesto dopo un'indagine. Livello su questo server: ${l} (AGENT_ACTIONS). Le azioni «persona» le decide qualcuno sul server con sudo xrc-actions approve; per fermare tutto: sudo xrc-actions off --undo-all.`,
-    actLevel_off: "spente", actLevel_evidence: "solo conservare le prove", actLevel_block: "prove e blocco di un singolo attaccante",
+    actIntro: () => `Quello che gli agenti esterni (MCP, REST, A2A) hanno chiesto dopo un'indagine. Protezione sempre al massimo: da soli conservano le prove e bloccano un singolo attaccante vero (fino a 7 giorni); blocco di rete e segnalazioni le decide una persona con sudo xrc-actions approve. Per fermare tutto: sudo xrc-actions off --undo-all.`,
     actSwitchedOff: "Spente a mano con xrc-actions off.", actNoExecutor: "L'esecutore delle azioni non è installato su questo server (rilancia install.sh).",
     act_keep_evidence: "Conservare le prove", act_block_address: "Bloccare l'indirizzo", act_unblock: "Sbloccare l'indirizzo",
     act_block_network: "Bloccare la rete dell'hosting", act_report_abuse: "Segnalare all'abuse del provider", act_report_abuseipdb: "Segnalare ad AbuseIPDB",
@@ -673,8 +672,7 @@ const UI = {
     invWhat: "What it did", invReputation: "What others know",
     invNoReputation: "No reputation service configured (INVESTIGATION_* keys in the .env).",
     actTitle: "Agents' actions", actCount: (n) => `· ${n}`,
-    actIntro: (l) => `What external agents (MCP, REST, A2A) asked for after an investigation. Level on this server: ${l} (AGENT_ACTIONS). The "person" actions are decided by someone on the server with sudo xrc-actions approve; to stop everything: sudo xrc-actions off --undo-all.`,
-    actLevel_off: "off", actLevel_evidence: "keep evidence only", actLevel_block: "evidence and banning one attacker",
+    actIntro: () => `What external agents (MCP, REST, A2A) asked for after an investigation. Always the highest protection: alone they keep evidence and ban one real attacker (up to 7 days); network bans and reports are decided by a person with sudo xrc-actions approve. To stop everything: sudo xrc-actions off --undo-all.`,
     actSwitchedOff: "Switched off by hand with xrc-actions off.", actNoExecutor: "The actions' executor is not installed on this server (run install.sh again).",
     act_keep_evidence: "Keep the evidence", act_block_address: "Block the address", act_unblock: "Unblock the address",
     act_block_network: "Block the hosting network", act_report_abuse: "Report to the provider's abuse desk", act_report_abuseipdb: "Report to AbuseIPDB",
@@ -1224,10 +1222,9 @@ function actCard(a) {
 }
 function drawActions(res) {
   const all = (res && res.actions) || [];
-  const level = res ? t("actLevel_" + (["off", "evidence", "block"].includes(res.level) ? res.level : "off")) : "";
-  $("acts-intro").textContent = res ? t("actIntro", level) + (res.switch ? " " + t("actSwitchedOff") : "") + (res.executorInstalled === false ? " " + t("actNoExecutor") : "") : "";
+  $("acts-intro").textContent = res ? t("actIntro") + (res.switch ? " " + t("actSwitchedOff") : "") + (res.executorInstalled === false ? " " + t("actNoExecutor") : "") : "";
   $("acts").innerHTML = all.map(actCard).join("");
-  $("acts-box").hidden = !all.length && !(res && res.level !== "off");
+  $("acts-box").hidden = !res;
   $("acts-count").textContent = t("actCount", all.length);
 }
 $("acts").addEventListener("click", async (e) => {

@@ -29,4 +29,14 @@ public class KeyRoleTests
         Assert.Equal(["query", "propose"], roles);
         Assert.All(roles, r => Assert.Contains(r, KeyRoles.ReadKeyRoles));
     }
+
+    [Fact]
+    public void The_main_key_always_reads_and_acts_and_the_other_keys_only_what_they_list()
+    {
+        Assert.Equal(["query", "act"], new ApiKeyOptions { Hash = "h" }.ActiveKeys().Single().EffectiveRoles());
+        Assert.Equal(["query", "act", "propose"], new ApiKeyOptions { Hash = "h", Roles = ["propose"] }.ActiveKeys().Single().EffectiveRoles());
+        // The page's key and Claude Desktop's: no act unless listed.
+        Assert.Equal(["query"], new ApiKeyEntry { Id = "dashboard" }.EffectiveRoles());
+        Assert.Throws<InvalidOperationException>(new ApiKeyOptions { Hash = "h", Roles = ["approve"] }.Validate);
+    }
 }

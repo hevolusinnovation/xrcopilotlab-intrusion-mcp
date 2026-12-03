@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 # xrc-actions: what external agents (MCP intrusion_act, REST POST /api/actions, A2A) asked to do after an investigation.
-# How far they may go alone is the customer's choice, AGENT_ACTIONS in the .env (site.env: Actions__Level):
-#   off       nothing (default)
-#   evidence  an agent may keep the original log lines of an attacker; everything else waits for a person here
-#   block     also ban ONE attacker address for at most 7 days, and remove such a ban
-# Network bans, abuse reports and AbuseIPDB reports always wait for a person. Each action an agent took alone is said
-# on Telegram (xrc-alerts) with the command that undoes it.
+# Always the highest protection, nothing to set: alone an agent may keep an attacker's original log lines and ban ONE
+# attacker address (targeted or dangerous, seen in the last 24 hours, never trusted) for at most 7 days, and remove such
+# a ban. Network bans, abuse reports and AbuseIPDB reports always wait for a person here. Each action an agent took
+# alone is said on Telegram (xrc-alerts) with the command that undoes it.
 #
 #   xrc-actions status            the actions, their state, what waits for you
 #   xrc-actions approve <id>      apply an action that waits for a person (asks first)
@@ -13,7 +11,7 @@
 #   xrc-actions undo <id>         remove a ban an action put
 #   xrc-actions off [--undo-all]  switch the agents off now (a file here, read before every action); --undo-all also
 #                                 removes every ban they put
-#   xrc-actions on                back to the level of site.env
+#   xrc-actions on                the agents act again
 #   xrc-actions run               apply what agents may do alone (xrcopilotlab-actions.service does it by itself)
 #
 # Run as root. Every change runs in a sandboxed transient systemd unit: read-only system, only this tool's state and
@@ -33,7 +31,7 @@ SANDBOX=(
   -p Environment=PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 )
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 decide() {
   systemd-run --wait --pipe --collect --quiet "${SANDBOX[@]}" \

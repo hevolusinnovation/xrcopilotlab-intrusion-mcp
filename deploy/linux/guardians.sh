@@ -1059,7 +1059,7 @@ UNIT
   echo "remediation: installed. Proposed fixes wait for you: xrc-remediate status, then xrc-remediate approve <id> or reject <id>"
 }
 
-# The agents' actions (AGENT_ACTIONS): xrc-actions and its root executor. The web service, unprivileged, only writes
+# The agents' actions: xrc-actions and its root executor. The web service, unprivileged, only writes
 # what agents asked into its own actions.json; a path unit starts the executor when that file changes (a timer every 5
 # minutes also expires stale requests). The executor re-checks each action with its own rules and the level in
 # site.env, applies it with xrc-crowdsec, and appends the outcome to /var/lib/xrcopilotlab-actions/decisions.jsonl,
@@ -1076,7 +1076,7 @@ actions_setup() {
   install -d -m 2750 -o root -g "$user" /var/lib/xrcopilotlab-actions
   cat > "$ACTIONS_UNIT" <<'UNIT'
 [Unit]
-Description=XRCopilotLab agents' actions: apply what agents may do alone (AGENT_ACTIONS)
+Description=XRCopilotLab agents' actions: apply what agents may do alone
 ConditionPathExists=/var/lib/xrcopilotlab-actions
 
 [Service]
