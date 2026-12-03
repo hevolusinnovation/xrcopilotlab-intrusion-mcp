@@ -31,12 +31,12 @@ public class KeyRoleTests
     }
 
     [Fact]
-    public void The_main_key_gets_the_act_role_from_its_own_roles()
+    public void The_main_key_always_reads_and_acts_and_the_other_keys_only_what_they_list()
     {
-        var options = new ApiKeyOptions { Hash = "h", Roles = ["act"] };
-        options.Validate();
-        Assert.Equal(["query", "act"], options.ActiveKeys().Single().EffectiveRoles());
-        Assert.Equal(["query"], new ApiKeyOptions { Hash = "h" }.ActiveKeys().Single().EffectiveRoles());
+        Assert.Equal(["query", "act"], new ApiKeyOptions { Hash = "h" }.ActiveKeys().Single().EffectiveRoles());
+        Assert.Equal(["query", "act", "propose"], new ApiKeyOptions { Hash = "h", Roles = ["propose"] }.ActiveKeys().Single().EffectiveRoles());
+        // The page's key and Claude Desktop's: no act unless listed.
+        Assert.Equal(["query"], new ApiKeyEntry { Id = "dashboard" }.EffectiveRoles());
         Assert.Throws<InvalidOperationException>(new ApiKeyOptions { Hash = "h", Roles = ["approve"] }.Validate);
     }
 }

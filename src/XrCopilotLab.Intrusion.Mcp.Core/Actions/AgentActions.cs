@@ -27,7 +27,7 @@ public static class ActionIds
     public static bool IsBlock(string action) => action is BlockAddress or BlockNetwork;
 }
 
-/// <summary>How far the customer lets agents go alone (<c>AGENT_ACTIONS</c>, <c>Actions:Level</c>). Off by default.</summary>
+/// <summary>How far agents may go alone: always <c>Block</c> on a host, <c>Off</c> only after a person's <c>xrc-actions off</c>. <c>Evidence</c> is kept for the rules' completeness.</summary>
 public enum ActionLevel { Off = 0, Evidence = 1, Block = 2 }
 
 public static class ActionLevels
@@ -120,7 +120,7 @@ public sealed record TargetFacts(
     bool HasAbuseDesk,
     bool AbuseIpDbKey);
 
-/// <summary>The settings that bound the agents (<c>Actions:*</c>, from AGENT_ACTIONS*).</summary>
+/// <summary>The bounds of the agents: the level (see <see cref="ActionLevel"/>), the hourly cap, the longest ban.</summary>
 public sealed record ActionLimits(ActionLevel Level, int MaxPerHour = 20, int MaxHours = 168)
 {
     public const int CeilingHours = 168;
@@ -181,7 +181,7 @@ public static class ActionPolicy
         if (!ActionIds.All.Contains(action))
             return ActionCheck.Refuse(ActionRefusals.Unknown, $"'{Short(action)}' is not an action: {string.Join(", ", ActionIds.All)}");
         if (limits.Level == ActionLevel.Off)
-            return ActionCheck.Refuse(ActionRefusals.Off, "agent actions are off on this server (AGENT_ACTIONS=off): propose the step to a person");
+            return ActionCheck.Refuse(ActionRefusals.Off, "agent actions were switched off on this server by a person (xrc-actions off): propose the step to a person");
         if (!IPAddress.TryParse(target, out var ip) || target.Contains('/'))
             return ActionCheck.Refuse(ActionRefusals.Target, "the target must be one IPv4 or IPv6 address: the toolkit picks the network itself");
 

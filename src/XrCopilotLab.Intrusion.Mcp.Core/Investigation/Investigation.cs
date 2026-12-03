@@ -76,7 +76,7 @@ public sealed record InvestigationResult(
 
     /// <summary>
     /// What an agent could ask for this address (MCP intrusion_act, REST POST /api/actions), each with its risk, who
-    /// decides it at this server's level (AGENT_ACTIONS) and, when it would be refused, why. Filled by the server.
+    /// decides it (the agent alone, or a person) and, when it would be refused, why. Filled by the server.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<global::XrCopilotLab.Intrusion.Mcp.Core.Actions.ActionOption>? Actions { get; init; }

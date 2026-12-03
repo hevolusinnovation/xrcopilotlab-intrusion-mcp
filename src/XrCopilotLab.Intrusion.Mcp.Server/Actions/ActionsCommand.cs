@@ -16,15 +16,15 @@ namespace XrCopilotLab.Intrusion.Mcp.Server.Actions;
 /// The root executor of the agents' actions: the same binary started as <c>… actions &lt;verb&gt;</c>, by
 /// <c>xrcopilotlab-actions.service</c> (a systemd path unit starts it when the web service writes actions.json) or by a
 /// person with <c>xrc-actions</c>. It reads the actions the web service accepted (never writes them), checks each one
-/// again with its own copy of the rules and the level from site.env (a web service that was taken over cannot make an
-/// agent's request look like a person's), applies it with fixed programs and arguments, and appends what happened to
+/// again with its own copy of the rules (a web service that was taken over cannot make an agent's request for a network
+/// ban or a report look like one an agent may take alone), applies it with fixed programs and arguments, and appends what happened to
 /// <c>{state}/decisions.jsonl</c>, which the web service reads.
 /// <list type="bullet">
 /// <item><c>run</c>: the actions an agent may take alone (keep-evidence, block-address, unblock), at the level allowed;
 /// the others wait for a person. A request older than an hour that was never run expires.</item>
 /// <item><c>approve | reject &lt;id&gt;</c>: a person decides an action waiting for approval.</item>
 /// <item><c>undo &lt;id&gt;</c>: removes a ban an action put.</item>
-/// <item><c>off [--undo-all]</c>: no action from agents any more (a switch file), and with <c>--undo-all</c> every ban they put goes. <c>on</c>: back to the level in site.env.</item>
+/// <item><c>off [--undo-all]</c>: no action from agents any more (a switch file), and with <c>--undo-all</c> every ban they put goes. <c>on</c>: they act again.</item>
 /// <item><c>status</c>: the actions and their state.</item>
 /// </list>
 /// Exit 0 ok, 1 refused or failed, 2 usage.
@@ -172,21 +172,20 @@ public static class ActionsCommand
         stream.Flush(flushToDisk: true);
     }
 
-    /// <summary>The level the customer set (Actions__Level in site.env), off when the switch file says so.</summary>
+    /// <summary>Always the highest level, off when a person pulled the switch; the caps may be tuned in site.env.</summary>
     internal static (ActionLevel Level, int MaxPerHour, int MaxHours) Settings(string siteEnv, string switchPath)
     {
-        string? level = null, perHour = null, hours = null;
+        string? perHour = null, hours = null;
         if (File.Exists(siteEnv))
         {
             foreach (var raw in File.ReadLines(siteEnv))
             {
                 var line = raw.Trim();
-                if (line.StartsWith("Actions__Level=", StringComparison.Ordinal)) level = line["Actions__Level=".Length..];
-                else if (line.StartsWith("Actions__MaxPerHour=", StringComparison.Ordinal)) perHour = line["Actions__MaxPerHour=".Length..];
+                if (line.StartsWith("Actions__MaxPerHour=", StringComparison.Ordinal)) perHour = line["Actions__MaxPerHour=".Length..];
                 else if (line.StartsWith("Actions__MaxHours=", StringComparison.Ordinal)) hours = line["Actions__MaxHours=".Length..];
             }
         }
-        var parsed = ActionLevels.Parse(level) ?? ActionLevel.Off;
+        var parsed = ActionLevel.Block;
         if (File.Exists(switchPath) && File.ReadAllText(switchPath).Trim() == "off") parsed = ActionLevel.Off;
         return (parsed,
             int.TryParse(perHour, NumberStyles.None, CultureInfo.InvariantCulture, out var p) ? Math.Clamp(p, 1, 1000) : 20,
@@ -214,7 +213,7 @@ public static class ActionsCommand
             if (level == ActionLevel.Off || ActionPolicy.DecidedBy(a.Action, level) != ActionDeciders.Agent)
             {
                 Append(ctx, new ActionEvent(a.Id, ActionStatuses.Refused, "executor", now,
-                    level == ActionLevel.Off ? "agent actions are off on this server" : $"at level {ActionLevels.Name(level)} a person decides {a.Action}"));
+                    level == ActionLevel.Off ? "agent actions were switched off (xrc-actions off)" : $"a person decides {a.Action}"));
                 continue;
             }
             var appliedLastHour = decisions.Count(d => d.Status == ActionStatuses.Applied && d.By.StartsWith("agent", StringComparison.Ordinal)
@@ -292,7 +291,7 @@ public static class ActionsCommand
     {
         if (File.Exists(ctx.Switch)) File.Delete(ctx.Switch);
         var (level, _, _) = Settings(ctx.SiteEnv, ctx.Switch);
-        ctx.Output.WriteLine($"Azioni degli agenti al livello di site.env: {ActionLevels.Name(level)}.");
+        ctx.Output.WriteLine(level == ActionLevel.Off ? "Le azioni degli agenti restano spente." : "Azioni degli agenti riattivate: prove e blocco di un singolo attaccante da soli, il resto lo decide una persona.");
         return 0;
     }
 
@@ -300,7 +299,9 @@ public static class ActionsCommand
     {
         var (level, perHour, maxHours) = Settings(ctx.SiteEnv, ctx.Switch);
         var switchedOff = File.Exists(ctx.Switch);
-        ctx.Output.WriteLine($"Livello: {ActionLevels.Name(level)}{(switchedOff ? " (spento con xrc-actions off)" : "")}, al massimo {perHour} azioni all'ora, blocchi fino a {maxHours} ore.");
+        ctx.Output.WriteLine(switchedOff
+            ? "Azioni degli agenti: SPENTE con xrc-actions off (riattiva con sudo xrc-actions on)."
+            : $"Azioni degli agenti: attive. Da soli: prove e blocco di un singolo attaccante (al massimo {perHour} all'ora, fino a {maxHours} ore); rete e segnalazioni le decide una persona.");
         var decisions = ReadDecisions(ctx.Decisions);
         var actions = ReadActions(ctx);
         if (actions.Count == 0) { ctx.Output.WriteLine("Nessuna azione chiesta dagli agenti."); return 0; }

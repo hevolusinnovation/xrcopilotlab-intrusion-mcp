@@ -127,3 +127,13 @@ collector (le azioni valgono per `Server:Mode=logs`).
 - Esecutore: ricontrollo, applicazione con un `cscli` finto, esito, Telegram (client finto), interruttore, `--undo-all`.
 - A2A: scheda agente valida; un task `act` automatico arriva a `completed`; uno da approvare resta `input-required`.
 - Lab: un attaccante del lab bloccato da un agente MCP con livello `block`, sbloccato da `xrc-actions off --undo-all`.
+
+## Aggiornamento (2026-12-03, dopo la PR #23)
+
+Il cliente ha scelto **protezione sempre al massimo** e **nessuna chiave in più**:
+- niente `AGENT_ACTIONS` né i suoi tetti configurabili: il livello è sempre `block` (prove e blocco di un singolo
+  attaccante da soli; blocco di rete e segnalazioni a una persona), 20 azioni all'ora, blocchi fino a 7 giorni;
+  l'unico interruttore è l'emergenza di una persona, `sudo xrc-actions off [--undo-all]` / `on`;
+- niente `INTRUSION_MCP_ACT_KEY` / `--act-key`: la chiave principale ha sempre il ruolo `act`; la chiave della pagina e
+  quella `propose` no. install.sh toglie la chiave `act` separata e il vecchio livello da un'installazione precedente;
+- la firma delle segnalazioni si chiama `ABUSE_REPORT_SIGNATURE`; senza esecutore (Docker) ogni richiesta è rifiutata (503).

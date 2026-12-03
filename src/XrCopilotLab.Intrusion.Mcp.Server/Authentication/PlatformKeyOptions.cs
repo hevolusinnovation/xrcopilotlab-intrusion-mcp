@@ -23,8 +23,8 @@ public sealed class ApiKeyOptions
     public string Tenant { get; set; } = TenantNames.Default;
 
     /// <summary>
-    /// Roles of the main key besides query (<c>ApiKeys:Roles:0</c>). install.sh writes <c>act</c> here when
-    /// AGENT_ACTIONS is not off, so the key XRCopilotLab already uses may ask for the agents' actions: no second key.
+    /// Further roles of the main key (<c>ApiKeys:Roles:0</c>). The main key, the one XRCopilotLab uses, always has
+    /// query and act: it reads and asks for the agents' actions, no second key needed.
     /// </summary>
     public List<string> Roles { get; set; } = [];
 
@@ -54,7 +54,7 @@ public sealed class ApiKeyOptions
     {
         if (!string.IsNullOrWhiteSpace(Hash))
         {
-            yield return new ApiKeyEntry { Id = DefaultId, Hash = Hash.Trim(), Tenant = Tenant, Active = true, Roles = Roles };
+            yield return new ApiKeyEntry { Id = DefaultId, Hash = Hash.Trim(), Tenant = Tenant, Active = true, Roles = [KeyRoles.Act, .. Roles] };
         }
         foreach (var key in Keys)
         {

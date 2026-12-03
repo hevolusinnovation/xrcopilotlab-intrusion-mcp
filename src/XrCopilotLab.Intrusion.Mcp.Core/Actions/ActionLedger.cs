@@ -57,7 +57,7 @@ public sealed class ActionLedger(int maxItems = ActionLedger.DefaultMaxItems)
 
             var lastHour = _actions.Count(a => a.RequestedBy == candidate.RequestedBy && now - a.RequestedAt < TimeSpan.FromHours(1));
             if (lastHour >= Math.Max(1, maxPerHour))
-                throw new ActionLimitException($"at most {maxPerHour} actions an hour for this key (AGENT_ACTIONS_MAX_PER_HOUR): try later");
+                throw new ActionLimitException($"at most {maxPerHour} actions an hour for this key: try later");
 
             _actions.Add(candidate);
             Trim(all, now);
