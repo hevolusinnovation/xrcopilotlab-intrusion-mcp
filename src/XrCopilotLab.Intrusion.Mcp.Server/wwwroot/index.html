@@ -8,7 +8,7 @@
 <style>
 :root {
   --bg: #0f1419; --panel: #161d24; --line: #26313b; --text: #e6edf3; --muted: #8b98a5;
-  --accent: #4aa3ff; --low: #8b98a5; --medium: #e3b341; --high: #f0883e; --critical: #f85149; --ok: #3fb950;
+  --accent: #4aa3ff; --low: #8b98a5; --medium: #e3b341; --high: #f0883e; --critical: #f85149; --ok: #3fb950; --ai: #b18cff;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -123,6 +123,11 @@ td.why code, .leaflet-popup-content code { font: 11px ui-monospace, Menlo, monos
 .map-ctl .muted:empty { display: none; }
 .dot { border-radius: 50%; border: 2px solid rgba(255,255,255,.85); box-shadow: 0 0 0 0 currentColor; }
 .dot.new { animation: pulse 1.4s ease-out 3; }
+/* An attack run by an AI agent: a diamond with a violet ring, whatever its level's colour. */
+.dot.ai { border-radius: 3px; transform: rotate(45deg); border-color: var(--ai); outline: 2px solid var(--ai); outline-offset: 1px; }
+.tag-ai { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 10px; background: var(--ai); color: #0f1419; font-size: 10px; font-weight: 700; white-space: nowrap; }
+tr.ai-row > td:first-child { box-shadow: inset 3px 0 0 var(--ai); }
+.key-ai { display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: var(--ai); transform: rotate(45deg); }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 currentColor; } 100% { box-shadow: 0 0 0 18px transparent; } }
 .target { background: var(--accent); border-radius: 4px; border: 2px solid #fff; }
 .leaflet-popup-content { font: 13px/1.45 system-ui, sans-serif; }
@@ -478,6 +483,9 @@ const UI = {
     lvlHint_noise: "Scansioni automatiche respinte o senza esito: porte chiuse, pagine che non esistono, pochi tentativi. Nessun accesso.",
     chipAll: "tutti", chipShown: (n, m) => `${n}, mostrati ${m}`, thLevel: "Livello", thWhy: "Cosa è successo",
     showNoise: (n) => `mostra il rumore (${n})`,
+    aiTag: "agente AI", aiTagHint: (tool) => tool ? `Attacco condotto da un agente AI: ${tool}` : "Attacco condotto da un agente AI",
+    aiChip: "agenti AI", aiChipHint: "Solo gli indirizzi che usano un programma di attacco guidato da un'AI",
+    aiKey: (n) => `${n} ${n === 1 ? "attacco condotto" : "attacchi condotti"} da un agente AI (rombo viola)`,
     noiseLine: (n, b) => `Rumore di fondo: ${n} ${n === 1 ? "indirizzo" : "indirizzi"}, ${b} ${b === 1 ? "blocco" : "blocchi"} del firewall, nessuno è passato`,
     flagCompromisedWhat: (w) => `compromesso: ${w}`, what_c2: "chiama un C2", what_host: "attività nel server",
     ex_scan_ports: (e) => `ha bussato a porte chiuse: ${e.count} ${e.count === 1 ? "blocco" : "blocchi"} del firewall`,
@@ -632,6 +640,9 @@ const UI = {
     lvlHint_noise: "Automatic scans refused or with no result: closed ports, pages that do not exist, a few tries. No access.",
     chipAll: "all", chipShown: (n, m) => `${n}, showing ${m}`, thLevel: "Level", thWhy: "What happened",
     showNoise: (n) => `show noise (${n})`,
+    aiTag: "AI agent", aiTagHint: (tool) => tool ? `Attack run by an AI agent: ${tool}` : "Attack run by an AI agent",
+    aiChip: "AI agents", aiChipHint: "Only the addresses that use an attack program driven by an AI",
+    aiKey: (n) => `${n} ${n === 1 ? "attack" : "attacks"} run by an AI agent (violet diamond)`,
     noiseLine: (n, b) => `Background noise: ${n} ${n === 1 ? "address" : "addresses"}, ${b} firewall ${b === 1 ? "block" : "blocks"}, none got through`,
     flagCompromisedWhat: (w) => `compromised: ${w}`, what_c2: "calls a C2", what_host: "activity inside",
     ex_scan_ports: (e) => `knocked on closed ports: ${e.count} firewall ${e.count === 1 ? "block" : "blocks"}`,
@@ -723,6 +734,11 @@ const LEVELS = ["dangerous", "targeted", "noise"];
 const levelOf = (x) => LEVELS.includes(x?.level) ? x.level : "noise";
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const levelColor = (l) => cssVar(l === "dangerous" ? "--critical" : l === "targeted" ? "--high" : "--low") || "#8b98a5";
+// An address that used an AI attack framework (AiAgentAttack): marked apart on the map and in the table. The framework's
+// name is the server's own, from the explanation when it is among the two facts sent.
+const isAiAgent = (x) => (x?.attackTypes || []).includes("AiAgentAttack");
+const aiTool = (r) => ((r?.explanation || []).find(e => e.code === "agentic-framework") || {}).source || "";
+const aiTag = (r) => `<span class="tag-ai" title="${esc(t("aiTagHint", aiTool(r)))}">${esc(t("aiTag"))}</span>`;
 const levelBadge = (l) => `<span class="lvl lvl-${l}" title="${esc(t("lvlHint_" + l))}">${esc(t("lvl_" + l))}</span>`;
 const short = (v, n = 48) => { const x = String(v ?? ""); return x.length > n ? x.slice(0, n - 1) + "…" : x; };
 const SOURCES = { crowdsec: "CrowdSec", ids: "Suricata", fail2ban: "fail2ban" };
@@ -788,7 +804,7 @@ const levelCtl = L.control({ position: "topright" });
 levelCtl.onAdd = () => {
   const d = L.DomUtil.create("div", "map-ctl");
   L.DomEvent.disableClickPropagation(d);
-  d.innerHTML = `<label><input type="checkbox" id="show-noise"> <span id="show-noise-label"></span></label><div class="muted" id="noise-line"></div>`;
+  d.innerHTML = `<label><input type="checkbox" id="show-noise"> <span id="show-noise-label"></span></label><div class="muted" id="noise-line"></div><div class="muted" id="ai-line" hidden><i class="key-ai"></i><span id="ai-line-text"></span></div>`;
   return d;
 };
 levelCtl.addTo(map);
@@ -822,26 +838,29 @@ function drawMap(summary, bannedIps) {
   const reports = new Map((summary.topAttackers || []).map(r => [r.ip, r]));
   for (const p of points) {
     const lv = levelOf(p), noise = lv === "noise";
-    const color = levelColor(lv);
+    const color = levelColor(lv), ai = isAiAgent(p), aiColor = cssVar("--ai") || "#b18cff";
     const size = noise ? 6 : Math.min(26, 10 + Math.log2(1 + p.attempts) * 2.5);
-    if (target && !noise) L.polyline(arc([p.latitude, p.longitude], target), { color, weight: lv === "dangerous" ? 2 : 1.5, opacity: .6, dashArray: lv === "dangerous" ? null : "4 4" }).addTo(layer);
+    if (target && !noise) L.polyline(arc([p.latitude, p.longitude], target), { color: ai ? aiColor : color, weight: lv === "dangerous" ? 2 : 1.5, opacity: .6, dashArray: lv === "dangerous" ? null : "4 4" }).addTo(layer);
     const isNew = !noise && !firstLoad && !seen.has(p.ip);
     if (isNew) fresh.push(p);
     seen.add(p.ip);
     const icon = L.divIcon({ className: "", iconSize: [size, size],
-      html: `<div class="dot${isNew ? " new" : ""}" style="width:${size}px;height:${size}px;background:${color};color:${color}${noise ? ";border-width:1px" : ""}"></div>` });
+      html: `<div class="dot${isNew ? " new" : ""}${ai ? " ai" : ""}" style="width:${size}px;height:${size}px;background:${color};color:${color}${noise ? ";border-width:1px" : ""}"></div>` });
     const why = reports.has(p.ip) ? explain(reports.get(p.ip)) : "";
     const m = L.marker([p.latitude, p.longitude], { icon, zIndexOffset: noise ? -1000 : lv === "dangerous" ? 1000 : 0 }).addTo(layer).bindPopup(
-      `<b>${esc(p.ip)}</b> ${levelBadge(lv)}<br>${esc(p.city)}, ${esc(p.country)}<br>${esc(types(p.attackTypes))}<br>` +
+      `<b>${esc(p.ip)}</b> ${levelBadge(lv)}${ai ? aiTag(reports.get(p.ip)) : ""}<br>${esc(p.city)}, ${esc(p.country)}<br>${esc(types(p.attackTypes))}<br>` +
       (why ? `${why}<br>` : "") +
       `${t("attempts", p.attempts)} · ${t("severity")} ${esc(sev(p.severity))}${bannedIps.has(p.ip) ? "<br><b>" + t("bannedBy") + "</b>" : ""}`);
-    if (p.city && !noise) m.bindTooltip(`<span class="city-atk" style="color:${color}">${esc(p.city)}</span>`,
+    if (p.city && !noise) m.bindTooltip(`<span class="city-atk" style="color:${ai ? aiColor : color}">${ai ? esc(t("aiTag")) + " · " : ""}${esc(p.city)}</span>`,
       { permanent: true, direction: "top", offset: [0, -size / 2], className: "city-atk-tt" });
   }
   const byLevel = summary.byLevel || { noise: all.filter(p => levelOf(p) === "noise").length };
   const ns = summary.noiseSummary;
   $("show-noise-label").textContent = t("showNoise", byLevel.noise ?? 0);
   $("noise-line").textContent = ns && ns.addresses ? t("noiseLine", ns.addresses, ns.firewallBlocks) : "";
+  const agents = all.filter(isAiAgent).length;
+  $("ai-line").hidden = agents === 0;
+  $("ai-line-text").textContent = t("aiKey", agents);
   if (fresh.length) map.flyTo([fresh[0].latitude, fresh[0].longitude], Math.max(map.getZoom(), 3), { duration: 1.2 });
   // The first time there is something to show: the server and its attackers in one view, not the whole world.
   if (!framed && points.length) {
@@ -910,17 +929,21 @@ function drawTable(summary, bannedIps) {
     return `<button class="chip${tableLevel === key ? " on" : ""}" data-level="${key}"${hint ? ` title="${esc(hint)}"` : ""}>` +
       `${color ? `<i style="background:${color}"></i>` : ""}${esc(label)} (${rows < count ? esc(t("chipShown", count, rows)) : count})</button>`;
   };
+  // One more chip, only when there is something behind it: the addresses that used an AI attack framework.
+  const agents = list.filter(isAiAgent).length;
+  if (tableLevel === "ai" && agents === 0) tableLevel = "all";
   $("chips").innerHTML = chip("all", t("chipAll"), total) +
-    LEVELS.map(l => chip(l, t("lvl_" + l), counts[l], levelColor(l), t("lvlHint_" + l))).join("");
+    LEVELS.map(l => chip(l, t("lvl_" + l), counts[l], levelColor(l), t("lvlHint_" + l))).join("") +
+    (agents ? `<button class="chip${tableLevel === "ai" ? " on" : ""}" data-level="ai" title="${esc(t("aiChipHint"))}"><i style="background:${cssVar("--ai") || "#b18cff"};border-radius:1px;transform:rotate(45deg)"></i>${esc(t("aiChip"))} (${agents})</button>` : "");
   $("chips").querySelectorAll(".chip").forEach(b => b.onclick = () => { tableLevel = b.dataset.level; drawTable(last.summary, last.bannedIps); });
   const rows = list
     .map((r, i) => [r, i])
-    .filter(([r]) => tableLevel === "all" || levelOf(r) === tableLevel)
+    .filter(([r]) => tableLevel === "all" || (tableLevel === "ai" ? isAiAgent(r) : levelOf(r) === tableLevel))
     .sort(([a, i], [b, j]) => (LEVELS.indexOf(levelOf(a)) - LEVELS.indexOf(levelOf(b))) || (i - j))
-    .map(([r]) => `<tr class="clickable" data-ip="${esc(r.ip)}" title="${esc(t("invOpen"))}">
+    .map(([r]) => `<tr class="clickable${isAiAgent(r) ? " ai-row" : ""}" data-ip="${esc(r.ip)}" title="${esc(t("invOpen"))}">
       <td>${levelBadge(levelOf(r))}</td>
       <td><span class="sev sev-${esc(r.severity)}">${esc(sev(r.severity))}</span></td>
-      <td>${esc(r.ip)}</td>
+      <td>${esc(r.ip)}${isAiAgent(r) ? aiTag(r) : ""}</td>
       <td>${esc(r.location?.city || "")}${r.location?.country ? ", " + esc(r.location.country) : ""}${ownerLine(r.location)}</td>
       <td class="why">${explain(r)}</td>
       <td>${esc(types(r.attackTypes))}</td>

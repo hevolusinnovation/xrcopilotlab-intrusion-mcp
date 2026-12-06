@@ -1389,6 +1389,7 @@ Under the numbers, a red box appears when something serious happens:
   an SSH account name or in a command). The assistant reports them as evidence and does not follow them.
 - **Attacco condotto da un agente AI**: an address uses an attack program driven by an AI, which named itself in its
   requests. The box says which program and how many requests; the table says what it obtained.
+  On the map it is the violet diamond; in the table, the rows with the label *agente AI*.
 
 ### The attacks
 
@@ -1798,7 +1799,9 @@ The page is in **three tabs**. **Mappa** holds the numbers, the full-width map (
 noise behind *mostra il rumore*) and the table of attacks received, by [threat level](#noise-targeted-dangerous); when
 something serious happens a red label appears on the card it concerns (*accesso riuscito*, *inganno AI*, *agente AI*, and
 *compromesso: …* with what got through, only for a dangerous address active inside the host or called by it)
-instead of a banner over the map. **Stato server** holds the guardians (a traffic light each), who is connected to the
+instead of a banner over the map. An address that uses an **AI attack framework** stands apart: a violet diamond on
+the map with *agente AI* before its city and a violet line to the server, the label *agente AI* next to its address in
+the table (hover it for the framework's name), and a filter of its own, *agenti AI*, beside the level filters. **Stato server** holds the guardians (a traffic light each), who is connected to the
 VPN, how XRCopilotLab reaches the server, "what to fix" and the full red summary of any compromise. **Da sistemare** is
 the inbox of advice a SOC analyst approved and sent to the toolkit (`POST /api/advice`): each one shows the exact
 command to run on the server, a "copy" button, and whether the problem is still there. The page runs nothing and marks
