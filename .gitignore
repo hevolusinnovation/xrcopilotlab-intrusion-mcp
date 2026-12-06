@@ -24,3 +24,6 @@ out/
 __pycache__/
 *.pyc
 deploy/docker/server.env
+
+# The website built by .github/pages/build.sh
+_site/

@@ -30,10 +30,33 @@ flowchart LR
   E[Employees and branch offices] -.->|VPN, optional| S
 ```
 
+## How this page is organised
+
+The same page is also a website, easier to read on a phone:
+**<https://hevolusinnovation.github.io/xrcopilotlab-intrusion-mcp/>**.
+
+| Part | For whom | What is in it |
+|---|---|---|
+| **[Part 1 · In plain words](#part-1--in-plain-words)** | Anyone: the owner of the company, a manager, a new colleague | What the toolkit is, what it shows, how serious an attack is, how to try it. No command needed to understand it |
+| **[Part 2 · Technical reference](#part-2--technical-reference)** | Whoever installs or maintains it | How it works, [every open-source program it uses and how each is installed](#the-open-source-stack-what-is-installed-from-where-with-which-rules), [the rules that decide what an attack is](#the-rules-what-decides-that-something-is-an-attack), [how to connect a SIEM](#connecting-a-siem), every setting and every command |
+
+**Six words used everywhere on this page:**
+
+| Word | What it means here |
+|---|---|
+| **Log** | The diary a program keeps: one line for each thing that happened ("wrong password from this address at 03:12") |
+| **Guardian** | A security program already made by others, free and open source, that watches one door of the server and writes what it sees in its log |
+| **Rule** | A sentence a guardian checks: "five wrong passwords in ten minutes: block the address". Thousands of them are written and kept up to date by communities |
+| **Toolkit** | This program. It reads the guardians' logs and puts them together in one story |
+| **Agent** | The AI (XRCopilotLab, Claude Desktop) that asks the toolkit questions and explains the answers to a person |
+| **SIEM** | A large program some companies already have, which collects the logs of *all* their computers in one place. The toolkit is not one, but it can feed one |
+
 ## Start here
 
 | You want to… | Go to |
 |---|---|
+| Know which open-source programs are used, how each is installed and which rules it loads | [The open-source stack](#the-open-source-stack-what-is-installed-from-where-with-which-rules) and [The rules](#the-rules-what-decides-that-something-is-an-attack) |
+| Send what the toolkit sees to the company's SIEM | [Connecting a SIEM](#connecting-a-siem) |
 | See what it does in two minutes | [A two-minute tour](#a-two-minute-tour) |
 | Understand how it works | [The big picture](#the-big-picture) and [How it works](#how-it-works-architecture) |
 | Try it on your laptop, with real attacks | [Quick start: the lab](#quick-start-the-lab-on-your-laptop) |
@@ -60,6 +83,9 @@ flowchart LR
   [connect Claude Desktop](#connect-claude-desktop)
 - [What it reads: the security packages](#what-it-reads-the-security-packages)
   ([the host audit](#the-host-audit-what-the-logs-do-not-show), [what could come next](#more-guardians-what-could-come-next), [full analysis](docs/security-tools.md))
+- [The open-source stack: what is installed, from where, with which rules](#the-open-source-stack-what-is-installed-from-where-with-which-rules) ·
+  [The rules: what decides that something is an attack](#the-rules-what-decides-that-something-is-an-attack) ·
+  [Connecting a SIEM](#connecting-a-siem)
 - [The test console (Docker lab)](#the-test-console-docker-lab)
 - [Two ways to install: directly or in Docker](#two-ways-to-install-directly-or-in-docker)
 - [Install the toolkit on a customer's server](#install-the-toolkit-on-a-customers-server)
@@ -77,6 +103,11 @@ flowchart LR
   [how it reads the alerts, advises and notifies](#how-xrcopilotlab-reads-the-alerts-advises-and-notifies)
 
 ---
+
+# Part 1 · In plain words
+
+What the toolkit is and what it shows, without commands: a tour, the whole picture, how serious an attack is, and two
+quick ways to try it.
 
 ## A two-minute tour
 
@@ -315,6 +346,12 @@ XRCopilotLab ([Register it](#register-it-in-xrcopilotlab)), and open the monitor
 server](#install-the-toolkit-on-a-customers-server).
 
 ---
+
+# Part 2 · Technical reference
+
+For whoever installs or maintains the toolkit: how it works inside, the open-source programs it relies on and how each
+is installed, the rules, the SIEM, then every setting and every command.
+
 ## How it works (architecture)
 
 ```mermaid
@@ -1101,6 +1138,136 @@ costs and sources, is in [docs/security-tools.md](docs/security-tools.md). In sh
 `sudo ./install.sh --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,audit` also installs and configures the ones you name, idempotently and
 only when asked (see [Install it](#2-install-it)). UFW is never switched on by the script: a firewall turned on by
 mistake can lock everyone out of SSH.
+
+---
+
+## The open-source stack: what is installed, from where, with which rules
+
+**In plain words:** the toolkit does not reinvent security. The watching is done by well-known free programs, each
+maintained by its own community; the toolkit installs the ones you ask for, sets them to **watch without blocking**,
+and reads what they write. This table is the whole list in one place; the details of each are in
+[What it reads](#what-it-reads-the-security-packages) and [Every tool explained](#every-tool-explained).
+
+One command installs the toolkit and the guardians you name (none is installed unless named):
+
+```bash
+sudo ./install.sh --with fail2ban,crowdsec,suricata,falco,modsecurity,wireguard,egressfilter,audit,remediation
+```
+
+| Program | Its job | Where the package comes from | Installed by | Rules or lists it loads | Kept up to date by | What it may do |
+|---|---|---|---|---|---|---|
+| **fail2ban** | Bans an address after too many wrong passwords | The distribution's archive (`apt`) | `--with fail2ban` | The `sshd` jail with the distribution's defaults. Our only file switches that jail on where the distribution did not | `apt` | Bans for a while: its normal job |
+| **CrowdSec** | Recognises attack patterns across many requests, with rules shared by a community | CrowdSec's own repository (`packagecloud.io/crowdsec`), because Ubuntu's package is years old | `--with crowdsec` | The scenarios CrowdSec's own installer picks for the services it finds on the server | CrowdSec's hub and `apt` | Watches. Its firewall bouncer is installed **off**; only the approved fix `crowdsec-enable-bouncer` switches it on |
+| **Suricata** | Checks all network traffic against known attack signatures | Ubuntu: the OISF stable PPA, its two signing keys checked by full fingerprint. Debian: the distribution's archive | `--with suricata` | **ET Open** (Emerging Threats, free), downloaded by `suricata-update` | A timer of ours, every night at 04:20 (`xrcopilotlab-suricata-update.timer`) | Watches (IDS). It never drops a packet |
+| **Falco** | Watches what programs do inside the server, through the kernel | Falco's own repository (`download.falco.org`), modern eBPF probe: no kernel module, no compiler | `--with falco` | Falco's default rules, plus three of ours in `/etc/falco/rules.d/xrcopilotlab.yaml`: an SSH key added, an account created or changed, a crypto miner started. Alerts from priority *notice* up | `apt` | Watches |
+| **ModSecurity v3 + OWASP CRS** | Reads whole web requests inside nginx, bodies included | The distribution's archive (`libnginx-mod-http-modsecurity`, `modsecurity-crs`) | `--with modsecurity` | The **OWASP Core Rule Set**, plus one rule of ours for text written to take over an AI (prompt injection) | `apt` | Watches (`SecRuleEngine DetectionOnly`). Blocking is switched on only by an approved fix |
+| **WireGuard** | The company's VPN | The distribution's archive (`wireguard-tools`, `qrencode`) | `--with wireguard` | None: a VPN has keys, not rules | `apt` | Lets in only who holds a key the customer created with `xrc-vpn` |
+| **Unbound, ipset, rsyslog** (the egress filter) | Checks what VPN users ask for on the internet | The distribution's archive | `--with egressfilter` | Three public lists: **HaGeZi Threat Intelligence Feeds** (bad domains), **Spamhaus DROP** v4 and v6 and **Feodo Tracker** (bad networks) | A timer of ours, every day (`xrcopilotlab-egress-update.timer`) | Observes: what it would block is only logged. Blocking is approved over SSH |
+| **The host audit**, **the fixes**, **the agents' actions** | The toolkit's own programs (`xrc-audit`, `xrc-remediate`, `xrc-actions`) | This package | `--with audit`, `--with remediation` | Our own checks and our own catalogue of fixes | A new release of the toolkit | Read the host; change it only after a person approves on the server |
+| **sshd, UFW, nginx** | The login door, the firewall, the web server | Already on the server: the customer's | Never by us (nginx only to publish the page) | The customer's own | The customer | The toolkit reads their logs and **never** switches UFW on |
+
+Three things hold for every row:
+
+- **A guardian the server already has is left as the customer set it.** The toolkit writes a configuration only for
+  what it installed itself (it leaves a marker file to know), and reads the rest as it finds it.
+- **Running the command again changes nothing.** Each step first checks what is there.
+- **Nothing is fetched at run time by the toolkit itself.** The rule and list downloads above are done by the
+  guardians' own updaters, on a timer, and a failed download leaves yesterday's rules in place.
+
+The licences of every program are in [Every tool explained](#every-tool-explained); what else we looked at and why it
+was left out is in [docs/security-tools.md](docs/security-tools.md).
+
+---
+
+## The rules: what decides that something is an attack
+
+**In plain words:** three layers of rules, one on top of the other. The first is written by security communities and
+says *"this line looks like an attack"*. The second is ours and says *"what kind of attack, from whom"*. The third is
+ours too and says *"does it matter"*. None of the three blocks anything.
+
+```mermaid
+flowchart LR
+  G["1 · The guardians' rules<br/>ET Open, OWASP CRS, Falco,<br/>CrowdSec, fail2ban, threat lists"] -->|one log line per match| R["2 · The toolkit's reading rules<br/>which kind of attack,<br/>which address"]
+  R -->|one report per address| L["3 · The toolkit's judgement<br/>noise, targeted, dangerous"]
+  L --> A[The agent and the page]
+```
+
+**1 · The guardians' rules** are the ones in the table above. We do not write or edit them: they arrive from their
+maintainers and are updated by the guardians themselves. Two filters apply when the toolkit reads the result:
+from Suricata only the alerts of severity 1 and 2 (3 and 4 are information about the server's own traffic), from Falco
+only priority *notice* and above.
+
+**2 · The toolkit's reading rules** turn each line into an [attack type](#attack-types):
+
+| Source | How the type is decided | Where in the code |
+|---|---|---|
+| nginx access log | A fixed list of patterns on the request, tried in this order: exploits (`log4shell`, `path-traversal`, `sql-injection`, `command-injection`, `phpunit-rce`), then scans for known files and applications (`env-file`, `git-repository`, `wordpress`, `phpmyadmin`, `admin-console`, `backup-file`, `web-shell`, `cgi-bin`), then a refused request for an AI service (`ai-endpoint`), a scanner's user agent (`scanner-agent`), a refused login (`auth-failure`, status 401), the rate limit (`rate-limited`, status 429), and text written for an AI (`prompt-injection`). A request that matches none is ordinary traffic and is not kept | `Core/Parsing/WebProbeRules.cs` |
+| fail2ban, CrowdSec | From the name of the jail or of the scenario | `Core/Analysis/AttackCatalog.cs` |
+| Suricata | From the signature's name (ET Open naming), its category and its direction: a malware signature on a connection the server itself opened is *the server calling a controller* | `AttackCatalog.FromIdsAlert` |
+| Falco | From the rule's name and its MITRE ATT&CK tags | `AttackCatalog.FromHostAlert` |
+| ModSecurity | From the family of the first CRS rule that matched, with its anomaly score | `Core/Parsing/ModSecurityParser.cs` |
+
+**3 · The toolkit's judgement** gives each address a [threat level](#noise-targeted-dangerous) from what actually
+happened, with thresholds that can be changed in the settings (`Policy:*`, see
+[Configuration](#configuration)):
+
+| Setting | Default | What it means |
+|---|---|---|
+| `Policy:MediumAttempts` | 10 | Login failures from one address before it counts as a brute force aimed at this server |
+| `Policy:FailuresBeforeLogin` | 3 | Failures just before a successful login that make the login suspicious |
+| `Policy:CampaignMinIps`, `Policy:CampaignMaxPerIp` | 8, 4 | One account tried from at least 8 addresses, each with at most 4 tries: a distributed campaign |
+| `Policy:PortScanMinPorts` | 10 | Closed ports knocked on before it is called a port scan |
+| `Policy:TargetedMinRequests` | 20 | Attack requests from one address that make it *targeted* |
+| `Policy:TargetedSpanMinRequests`, `Policy:TargetedMinSpanMinutes` | 5, 60 | At least 5 requests spread over an hour or more: someone who comes back |
+| `Policy:SucceededStatusMax` | 299 | The highest answer code that counts as "the attack got an answer" |
+
+Every rule of layers 2 and 3 has tests in `tests/`, and the [lab's attack console](#the-test-console-docker-lab) fires
+real attacks at a test server to see each one end up under the right name.
+
+---
+
+## Connecting a SIEM
+
+**In plain words:** some companies already collect the logs of all their computers in one program, called a SIEM
+(Microsoft Sentinel, Splunk, Elastic, Wazuh, Graylog). The toolkit is not a SIEM and does not need one. If the
+customer has one, there are two ways to bring this server's story into it today, and both leave the toolkit as it is.
+
+| Way | What the SIEM gets | How |
+|---|---|---|
+| **A · Ask the toolkit** | The story already put together: one report per attacking address, with the attack types, the threat level and the facts behind it; what happened inside the server; what to fix | The SIEM calls the toolkit's REST API on a schedule, with a key of role `query` |
+| **B · Read the guardians' logs** | Every raw line, before the toolkit reads it | The SIEM's own agent (Filebeat, the Splunk forwarder, the Azure Monitor agent, the Wazuh agent) follows the same files the toolkit reads |
+
+**A · Ask the toolkit.** The answers are JSON, the key goes in the `X-API-Key` header, the limit is 120 calls a minute
+per key ([Authentication](#authentication)). The calls a SIEM usually wants:
+
+```bash
+# who attacked in the last hour, leaving the background noise out
+curl -s -H "X-API-Key: $KEY" "https://<server>/api/attempts?hours=1&minLevel=targeted"
+# what happened inside the server
+curl -s -H "X-API-Key: $KEY" "https://<server>/api/host-activity?hours=1"
+# the totals of the day, and what to fix
+curl -s -H "X-API-Key: $KEY" "https://<server>/api/summary?hours=24"
+curl -s -H "X-API-Key: $KEY" "https://<server>/api/posture"
+```
+
+Give the SIEM a key of its own (`ApiKeys:Keys:n`), so it can be revoked without touching XRCopilotLab's. Two things to
+keep in mind when writing the SIEM's side: each call returns the **state of the period**, not only what is new, so the
+same address comes back at every call and must be matched by address and time; and the fields the answer lists under
+`untrusted` (paths, account names, commands) are **the attacker's text**: show them, never run or follow them.
+
+**B · Read the guardians' logs.** The files and their formats are in
+[What it reads](#what-it-reads-the-security-packages). Three of them are already JSON that every SIEM has a reader
+for: Suricata's `/var/log/suricata/eve.json`, Falco's `/var/log/falco/events.json` and ModSecurity's
+`/var/log/modsecurity/audit.json`. The others are ordinary syslog-style text. The SIEM then applies its own rules, and
+knows nothing of the toolkit's types and levels.
+
+**What is not there yet.** The toolkit does not *push*: it has no file of its own events for a SIEM agent to follow
+and does not send syslog. For a SIEM that cannot call an API this is the missing piece, and it is planned, not done.
+
+**Rules for the SIEM itself** are the customer's choice and outside this toolkit. For attacks run by AI agents there
+are public rule sets written for Sentinel, Splunk, Elastic and Sigma, for example
+[ThreatDefence/agentic-attack-detections](https://github.com/ThreatDefence/agentic-attack-detections) (MIT); we have
+read it but not run it, and its authors say most of its rules have not been seen to fire on real traffic.
 
 ---
 
