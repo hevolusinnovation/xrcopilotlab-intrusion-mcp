@@ -311,7 +311,8 @@ const TYPES_ = { it: {
   IndustrialProtocolCommand: "comandi industriali", CommandAndControl: "SERVER COMPROMESSO (C2)",
   SensitiveFileAccess: "file riservati letti", SuspiciousExecution: "programma sospetto", Persistence: "porta sul retro (chiave/account)",
   PrivilegeEscalation: "scalata dei privilegi", LogTampering: "log cancellati", CryptoMining: "MINER di criptovalute",
-  AiServiceProbe: "cerca servizi AI", AiPromptInjection: "inganno dell'AI (prompt injection)", Other: "altro",
+  AiServiceProbe: "cerca servizi AI", AiPromptInjection: "inganno dell'AI (prompt injection)",
+  AiAgentAttack: "attacco di un agente AI", Other: "altro",
 }, en: {
   SshBruteForce: "SSH brute force", DistributedSshBruteForce: "distributed campaign", WebLoginBruteForce: "web brute force",
   WebVulnerabilityScan: "site scan", WebExploitAttempt: "web exploit", RequestFlood: "request flood",
@@ -321,7 +322,8 @@ const TYPES_ = { it: {
   IndustrialProtocolCommand: "industrial commands", CommandAndControl: "HOST COMPROMISED (C2)",
   SensitiveFileAccess: "sensitive files read", SuspiciousExecution: "suspicious program", Persistence: "back door (key/account)",
   PrivilegeEscalation: "privilege escalation", LogTampering: "logs wiped", CryptoMining: "crypto MINER",
-  AiServiceProbe: "looks for AI services", AiPromptInjection: "tricking the AI (prompt injection)", Other: "other",
+  AiServiceProbe: "looks for AI services", AiPromptInjection: "tricking the AI (prompt injection)",
+  AiAgentAttack: "AI agent attack", Other: "other",
 } };
 const GUARDIANS_ = { it: {
   sshd: "Accesso remoto (SSH)", nginx: "Server web", ufw: "Firewall", fail2ban: "fail2ban · banna chi sbaglia password",
@@ -415,7 +417,7 @@ const UI = {
     adviceIntro: "Proposte dei client MCP e consigli del SOC. Le decide una persona sul server con sudo xrc-remediate: la pagina le mostra soltanto, non applica niente da sola.",
     adviceEmpty: "Nessuna proposta o consiglio.", copyCmd: "Copia comando",
     stillOpen: "⚠ ancora attivo sul server", archived: "archiviato",
-    flagLogin: "accesso riuscito", flagAi: "inganno AI",
+    flagLogin: "accesso riuscito", flagAi: "inganno AI", flagAgent: "agente AI",
     readOnly: "Questa pagina legge soltanto: non banna, non blocca e non cambia niente sul server. I comandi suggeriti vanno eseguiti da chi amministra il server. I consigli in «Da sistemare» sono quelli che un analista ha approvato nel processo SOC e inviati qui: il server li mostra soltanto, non li applica.",
     period: "Periodo", h1: "ultima ora", h24: "ultime 24 ore", h168: "ultima settimana",
     thSeverity: "Gravità", thAddress: "Indirizzo", thCity: "Città", thType: "Tipo di attacco", thAttempts: "Tentativi",
@@ -430,6 +432,7 @@ const UI = {
     viaWeb: "con un attacco web", viaSsh: "via SSH", user: (u) => ` (utente ${u})`,
     inside: (how, ip, user, what, at) => `<b>Dentro il server</b>: entrato ${how} da ${ip}${user}, Falco ha visto ${what}, l'ultima volta alle ${at}.`,
     field: { path: "nell'indirizzo di una pagina", userAgent: "nello user agent", body: "in un messaggio inviato al sito", user: "come nome utente SSH", command: "in un comando" },
+    agentic: (ip, where, tool, n, at) => `<b>Attacco condotto da un agente AI</b>: ${ip} (${where}) usa <b>${tool}</b>, un programma che affida l'attacco a un'AI: prova da sola quello che trova, in pochi minuti. ${n} ${n === 1 ? "richiesta" : "richieste"}, l'ultima alle ${at}. Il nome è quello che il programma dichiara: guarda nella tabella che cosa ha ottenuto.`,
     liar: (ip, where, field, at) => `<b>Tentativo di ingannare l'AI</b>: ${ip} (${where}) ha scritto istruzioni per l'assistente ${field}, l'ultima volta alle ${at}. L'assistente le riporta come prova, non le esegue.`,
     login: (u, ip, where, at, n) => `<b>Accesso sospetto</b>: ${u} è entrato da ${ip} (${where}) alle ${at}` + (n ? `, dopo ${n} tentativi falliti.` : "."),
     hostLine: (h, place) => `Guardiano di rete · ${h}${place} · sola lettura`,
@@ -494,6 +497,7 @@ const UI = {
     ex_host_activity: (e) => `dopo essere entrato ha fatto ${e.count} ${e.count === 1 ? "azione" : "azioni"} dentro il server`,
     ex_c2: () => "il server lo chiama: è un controllore di malware (C2)",
     ex_prompt_injection: (e) => `ha scritto istruzioni per l'AI (${e.count})`,
+    ex_agentic_framework: (e) => `attacco condotto da un agente AI: ${e.source} (${e.count} ${e.count === 1 ? "richiesta" : "richieste"})`,
     ex_prompt_injection_delivered: () => "istruzioni per un'AI consegnate al sito, che ha risposto 2xx",
     ex_campaign: (e) => `parte di una campagna sull'account ${e.user}`,
     ex_ids: (e) => `${e.count} alert di Suricata`,
@@ -569,7 +573,7 @@ const UI = {
     adviceIntro: "Proposals from MCP clients and advice from the SOC. A person decides them on the server with sudo xrc-remediate: the page only shows them, it applies nothing by itself.",
     adviceEmpty: "No proposals or advice.", copyCmd: "Copy command",
     stillOpen: "⚠ still active on the host", archived: "archived",
-    flagLogin: "login succeeded", flagAi: "AI trick",
+    flagLogin: "login succeeded", flagAi: "AI trick", flagAgent: "AI agent",
     readOnly: "This page only reads: it does not ban, block or change anything on the host. The suggested commands are for whoever runs the host. The advice under «To fix» is what an analyst approved in the SOC process and sent here: the host only shows it, it never applies it.",
     period: "Period", h1: "last hour", h24: "last 24 hours", h168: "last week",
     thSeverity: "Severity", thAddress: "Address", thCity: "City", thType: "Attack type", thAttempts: "Attempts",
@@ -584,6 +588,7 @@ const UI = {
     viaWeb: "through a web attack", viaSsh: "over SSH", user: (u) => ` (user ${u})`,
     inside: (how, ip, user, what, at) => `<b>Inside the host</b>: got in ${how} from ${ip}${user}, Falco saw ${what}, last at ${at}.`,
     field: { path: "in a page address", userAgent: "in the user agent", body: "in a message sent to the site", user: "as an SSH user name", command: "in a command" },
+    agentic: (ip, where, tool, n, at) => `<b>Attack run by an AI agent</b>: ${ip} (${where}) uses <b>${tool}</b>, a program that hands the attack to an AI: it tries what it finds on its own, within minutes. ${n} ${n === 1 ? "request" : "requests"}, last at ${at}. The name is the one the program declares: see in the table what it obtained.`,
     liar: (ip, where, field, at) => `<b>Attempt to trick the AI</b>: ${ip} (${where}) wrote instructions for the assistant ${field}, last at ${at}. The assistant reports them as evidence, it does not follow them.`,
     login: (u, ip, where, at, n) => `<b>Suspicious login</b>: ${u} logged in from ${ip} (${where}) at ${at}` + (n ? `, after ${n} failed attempts.` : "."),
     hostLine: (h, place) => `Network guardian · ${h}${place} · read only`,
@@ -646,6 +651,7 @@ const UI = {
     ex_host_activity: (e) => `once in, did ${e.count} ${e.count === 1 ? "thing" : "things"} inside the host`,
     ex_c2: () => "the host calls it: a malware controller (C2)",
     ex_prompt_injection: (e) => `wrote instructions for the AI (${e.count})`,
+    ex_agentic_framework: (e) => `attack run by an AI agent: ${e.source} (${e.count} ${e.count === 1 ? "request" : "requests"})`,
     ex_prompt_injection_delivered: () => "instructions for an AI delivered to the site, which answered 2xx",
     ex_campaign: (e) => `part of a campaign on the account ${e.user}`,
     ex_ids: (e) => `${e.count} Suricata ${e.count === 1 ? "alert" : "alerts"}`,
@@ -953,6 +959,12 @@ function drawStats(summary) {
     const field = t("field")[liar.promptInjections?.[0]?.field] || "";
     parts.push(t("liar", esc(liar.ip), where(liar.location), field, time(liar.lastSeen)));
   }
+  // An AI attack framework that named itself: who, with which tool. The name is the toolkit's own (escaped all the same).
+  const agent = (summary.topAttackers || []).find(r => (r.attackTypes || []).includes("AiAgentAttack"));
+  if (agent) {
+    const fact = (agent.explanation || []).find(e => e.code === "agentic-framework") || {};
+    parts.push(t("agentic", esc(agent.ip), where(agent.location), esc(fact.source || "?"), Number(fact.count) || 0, time(agent.lastSeen)));
+  }
   const s = summary.suspiciousLogins || [];
   if (s.length) {
     const last = s[0];
@@ -967,7 +979,7 @@ function drawStats(summary) {
   const what = [hits.has("c2") ? t("what_c2") : "", hits.has("host-activity") ? t("what_host") : ""].filter(Boolean);
   statFlag("flag-host", "card-host", what.length > 0, t("flagCompromisedWhat", what.join(", ")));
   statFlag("flag-login", "card-attempts", s.length > 0, t("flagLogin"));
-  statFlag("flag-ai", "card-waf", !!liar, t("flagAi"));
+  statFlag("flag-ai", "card-waf", !!liar || !!agent, liar ? t("flagAi") : t("flagAgent"));
 }
 
 // A red (or amber) label on a stat card when something serious happened; clicking it opens the full summary on «Stato server».

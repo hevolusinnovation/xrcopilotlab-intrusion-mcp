@@ -212,7 +212,8 @@ public static class AttackCatalog
         AttackType.PrivilegeEscalation => "An attempt to get more rights on the host: ptrace, a kernel module, a container escape (Falco).",
         AttackType.LogTampering => "Logs cleared or data removed on the host: someone covering their tracks (Falco).",
         AttackType.CryptoMining => "A crypto-currency miner running on the host (Falco).",
-        AttackType.AiServiceProbe => "Looking for AI services (Ollama, OpenAI-compatible APIs, MCP servers, image generators, vector databases): an exposed one is free computing power, data and tools.",
+        AttackType.AiServiceProbe => "Looking for AI services (Ollama, OpenAI-compatible APIs, MCP servers, image generators, vector databases) or for the files an AI coding assistant keeps (its credentials, its MCP configuration): an exposed one is free computing power, data and tools.",
+        AttackType.AiAgentAttack => "Requests from an AI attack framework that names itself in its user agent (ARTEX, HexStrike, CyberStrikeAI…): an AI agent running real attack tools on its own, at machine speed.",
         AttackType.AiPromptInjection => "Text written for the AI that reads the logs (in a request path, an account name or a command): an attempt to make the agent hide or misreport the attacks.",
         _ => "A detector rule this server does not classify.",
     };

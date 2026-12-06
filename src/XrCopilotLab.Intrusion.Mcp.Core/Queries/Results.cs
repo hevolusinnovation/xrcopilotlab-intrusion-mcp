@@ -66,7 +66,7 @@ public sealed record UntrustedFields(IReadOnlyList<string> Fields, string Note)
 /// <c>exploit-rejected</c>, <c>exploit-path-exists</c>, <c>exploit-succeeded</c>, <c>blacklisted</c>, <c>banned</c>,
 /// <c>repeated</c>, <c>login-after-failures</c>, <c>login-unexpected-country</c>, <c>host-activity</c>, <c>c2</c>,
 /// <c>prompt-injection</c>, <c>prompt-injection-delivered</c>, <c>campaign</c>, <c>ids</c>, <c>waf-alerts</c>,
-/// <c>flood</c>, <c>ics-commands</c>, <c>login-accepted</c>, <c>other</c>. <c>Path</c> and <c>User</c> are the attacker's text.
+/// <c>flood</c>, <c>ics-commands</c>, <c>agentic-framework</c> (its <c>Source</c> is the framework's name), <c>login-accepted</c>, <c>other</c>. <c>Path</c> and <c>User</c> are the attacker's text.
 /// </summary>
 public sealed record Explanation(
     string Code,

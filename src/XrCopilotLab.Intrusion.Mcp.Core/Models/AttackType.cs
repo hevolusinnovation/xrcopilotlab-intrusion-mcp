@@ -75,6 +75,10 @@ public enum AttackType
     /// instructions", chat-model role tokens, hidden Unicode. An attempt to make the agent lie about the attacks.</summary>
     AiPromptInjection,
 
+    /// <summary>Requests from an AI attack framework (ARTEX, HexStrike, CyberStrikeAI…), which names itself in its user
+    /// agent: an AI agent that plans and runs real attack tools on its own, at machine speed, until it reaches a goal.</summary>
+    AiAgentAttack,
+
     /// <summary>A fail2ban jail, CrowdSec scenario, Suricata signature or Falco rule this server does not classify.</summary>
     Other,
 }

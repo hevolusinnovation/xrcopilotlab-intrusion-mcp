@@ -17,7 +17,7 @@ namespace XrCopilotLab.Intrusion.Mcp.Core.Analysis;
 /// <item><b>targeted</b>: login failures (SSH, web, mail) from <see cref="IntrusionPolicy.MediumAttempts"/> or a
 /// distributed campaign, an exploit or a sensitive file against a path that exists (answered 401 or 5xx), <see cref="IntrusionPolicy.TargetedMinRequests"/> attack requests, requests spread over
 /// <see cref="IntrusionPolicy.TargetedMinSpanMinutes"/>, a CrowdSec brute-force or exploit scenario (alert or ban), a
-/// fail2ban ban, text written for the AI, commands to an industrial protocol, a successful login (any method)
+/// fail2ban ban, text written for the AI, requests from an AI attack framework, commands to an industrial protocol, a successful login (any method)
 /// from an address that also did something hostile.</item>
 /// <item><b>noise</b>: the rest: closed ports, pages that do not exist, refused exploits, a few login tries.</item>
 /// </list>
@@ -29,7 +29,7 @@ public static partial class ThreatClassifier
     [
         "c2", "host-activity", "login-after-failures", "login-unexpected-country", "exploit-succeeded", "prompt-injection-delivered",
         "exploit-path-exists", "login-bruteforce-rejected", "campaign", "blacklisted", "banned", "repeated", "prompt-injection",
-        "ics-commands", "probe-files-not-found", "probe-pages", "exploit-rejected", "waf-alerts", "login-rejected", "flood",
+        "ics-commands", "agentic-framework", "probe-files-not-found", "probe-pages", "exploit-rejected", "waf-alerts", "login-rejected", "flood",
         "scan-ports", "ids", "login-accepted", "other",
     ];
 
@@ -39,7 +39,7 @@ public static partial class ThreatClassifier
 
     // The web rules (WebProbeRules) that carry an attack whose success matters: exploits, and files that must never be served.
     private static readonly HashSet<string> ExploitRules = ["log4shell", "path-traversal", "sql-injection", "command-injection", "phpunit-rce"];
-    private static readonly HashSet<string> SensitiveFileRules = ["env-file", "git-repository", "backup-file", "web-shell"];
+    private static readonly HashSet<string> SensitiveFileRules = ["env-file", "git-repository", "backup-file", "web-shell", WebProbeRules.AiAssistantFileRule];
 
     /// <summary>The WAF's attack families (ModSecurityParser) that are an exploit in the same sense as <see cref="ExploitRules"/>:
     /// SQL and command injection, traversal/LFI, and the code-execution families (RFI, PHP, Java such as Log4Shell). A WAF
@@ -103,6 +103,12 @@ public static partial class ThreatClassifier
             Add(5, ThreatLevel.Dangerous, new Explanation("prompt-injection-delivered", Count: delivered));
 
         // ---- targeted: it really worked on this server ----
+        // A framework's own name in the user agent: an operator pointed an AI agent at this server. What it obtained is in
+        // the other facts; the name is ours (AgenticFrameworks), not the attacker's text.
+        var agentic = web.Where(e => e.AgentFramework is not null).ToList();
+        if (agentic.Count > 0)
+            Add(8, ThreatLevel.Targeted, new Explanation("agentic-framework", Count: agentic.Count,
+                Source: agentic.GroupBy(e => e.AgentFramework!).OrderByDescending(g => g.Count()).First().Key));
         // An address that attacked and also logged in is never noise, whatever the method: a person must look at it.
         var accepted = events.Where(e => e.Kind == LogEventKind.AcceptedLogin).ToList();
         var hostile = context.Types.Count > 0 || failures.Count > 0 || web.Count > 0 || waf.Count > 0 || found.Count > 0 || ids.Count > 0
@@ -172,7 +178,7 @@ public static partial class ThreatClassifier
         var exploitRefused = web.Where(e => ExploitRules.Contains(e.Rule!) && !Succeeded(e) && !exists.Contains(e)).ToList();
         // The rest of the web requests: scans for known paths, scanner user agents, AI endpoints, sensitive files not served.
         var probes = web.Where(e => !ExploitRules.Contains(e.Rule!) && !webLogin.Contains(e) && !succeeded.Contains(e) && !exists.Contains(e)
-            && e.Rule is not ("rate-limited" or WebProbeRules.PromptInjectionRule)).ToList();
+            && e.Rule is not ("rate-limited" or WebProbeRules.PromptInjectionRule or WebProbeRules.AgenticFrameworkRule)).ToList();
         var notFound = probes.Where(e => e.Status >= 400).ToList();
         if (notFound.Count > 0 && notFound.Count >= probes.Count - notFound.Count)
             Add(bulkRank, bulk, new Explanation("probe-files-not-found", Count: probes.Count, Path: notFound[0].Path));
