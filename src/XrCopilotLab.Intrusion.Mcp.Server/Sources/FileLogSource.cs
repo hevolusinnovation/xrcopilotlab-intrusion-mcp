@@ -68,14 +68,33 @@ public sealed class LogFileOptions
 
     /// <summary>How many days back to read.</summary>
     public int MaxDays { get; set; } = 30;
+
+    /// <summary>For how many seconds a reading of the files is shared by the questions that arrive (0: read at every
+    /// question). Null: <see cref="FileLogSource.DefaultCacheSeconds"/>.</summary>
+    public int? CacheSeconds { get; set; }
 }
 
 /// <summary>
-/// The real mode: reads the host's log files at every call, so nothing is kept and nothing is written. The account
-/// the server runs as must be able to read them (on Ubuntu: group <c>adm</c>). A log the host does not have is skipped.
+/// The real mode: reads the host's log files, so nothing is written. The account the server runs as must be able to
+/// read them (on Ubuntu: group <c>adm</c>). A log the host does not have is skipped.
+/// <para>
+/// Reading is the expensive part (every file of <see cref="LogFileOptions.MaxDays"/>, the compressed ones too), and one
+/// page asks several questions every few seconds, each of which reads twice. With <paramref name="cache"/> set, what was
+/// read is kept in memory for that long and shared by every question in the meantime: an answer is then at most that
+/// old. Without it (the default, and the tests) the files are read at every call.
+/// </para>
 /// </summary>
-public sealed class FileLogSource(LogFileOptions options, ILogger<FileLogSource> logger) : ILogSource
+public sealed class FileLogSource(LogFileOptions options, ILogger<FileLogSource> logger, TimeSpan? cache = null) : ILogSource
 {
+    /// <summary>How long a reading is shared in production (<c>Logs:CacheSeconds</c>; 0 switches it off).</summary>
+    public const int DefaultCacheSeconds = 10;
+
+    private sealed record Reading(long TakenAt, DateTimeOffset Now, DateTimeOffset Since, List<LogEvent> Events);
+
+    private readonly TimeSpan _cache = cache is { } c && c > TimeSpan.Zero ? c : TimeSpan.Zero;
+    private readonly Lock _gate = new();
+    private Reading? _reading;
+
     private readonly TimeZoneInfo _zone = string.IsNullOrWhiteSpace(options.TimeZone)
         ? TimeZoneInfo.Local
         : TimeZoneInfo.FindSystemTimeZoneById(options.TimeZone);
@@ -122,7 +141,26 @@ public sealed class FileLogSource(LogFileOptions options, ILogger<FileLogSource>
     {
         var floor = now.AddDays(-options.MaxDays);
         if (since < floor) since = floor;
+        if (_cache == TimeSpan.Zero) return ReadFiles(since, now);
 
+        // One reading at a time: the questions that arrive meanwhile wait for it instead of reading the same files again.
+        lock (_gate)
+        {
+            var kept = _reading;
+            var fresh = kept is not null && System.Diagnostics.Stopwatch.GetElapsedTime(kept.TakenAt) <= _cache
+                && now >= kept.Now && now - kept.Now <= _cache && since >= kept.Since;
+            if (!fresh)
+                // The whole of MaxDays, whatever was asked: nearly every question also asks for it (the bans in force).
+                _reading = kept = new Reading(System.Diagnostics.Stopwatch.GetTimestamp(), now, floor, ReadFiles(floor, now));
+            // Sorted by time: the period asked for is one stretch of the list.
+            var events = kept!.Events;
+            var from = events.FindIndex(e => e.Time >= since);
+            return from <= 0 ? (from == 0 ? events : []) : events.GetRange(from, events.Count - from);
+        }
+    }
+
+    private List<LogEvent> ReadFiles(DateTimeOffset since, DateTimeOffset now)
+    {
         var logs = new LogSet(
             Lines(options.Fail2banFiles, since),
             Lines(options.AuthFiles, since),
@@ -138,8 +176,8 @@ public sealed class FileLogSource(LogFileOptions options, ILogger<FileLogSource>
             .Where(e => e.Time >= since && e.Time <= now)
             .Select(e => e with { Host = host })
             .ToList();
-        events.Sort((a, b) => a.Time.CompareTo(b.Time));
-        return events;
+        // Stable (List.Sort is not): two events of the same instant keep the order of their files, with or without the cache.
+        return [.. events.OrderBy(e => e.Time)];
     }
 
     private IEnumerable<string> Lines(IEnumerable<string> patterns, DateTimeOffset since)
