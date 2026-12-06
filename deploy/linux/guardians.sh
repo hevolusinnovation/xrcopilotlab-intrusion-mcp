@@ -494,8 +494,9 @@ append_output:
       - proc.aname[3]
       - proc.aname[4]
 YAML
-  # Three rules Falco's default set has not got on a host without containers. Self-contained: they use no macro of
-  # the default set, so an upgrade of it cannot break them.
+  # Ten rules Falco's default set has not got on a host without containers: three for a way back in and a miner, seven
+  # for what an intruder (or an AI agent working for one) does in the minutes after a break-in. Self-contained: they
+  # use no macro of the default set, so an upgrade of it cannot break them.
   cat > /etc/falco/rules.d/xrcopilotlab.yaml <<'YAML'
 # Written by xrcopilotlab-intrusion-mcp (install.sh --with falco).
 - list: xrc_account_binaries
@@ -529,6 +530,115 @@ YAML
   output: Crypto miner started | user=%user.name login=%user.loginname command=%proc.cmdline parent=%proc.pname
   priority: CRITICAL
   tags: [host, process, mitre_impact, T1496]
+
+# ---- What an intruder, or an AI agent working for one, does once a command runs on the server ----
+# Seven rules for the minutes after a break-in. An AI attack agent does these steps one after the other, quickly:
+# fetch a tool, look for a way to root, leave a proof, open a way back. Shells below the web server, programs run
+# from memory or from /dev/shm are already in Falco's own rules.
+
+- list: xrc_web_servers
+  items: [nginx, apache2, httpd, lighttpd, caddy, uwsgi, gunicorn, mysqld, mariadbd, postgres]
+
+- list: xrc_fetch_tools
+  items: [curl, wget, nc, ncat, netcat, socat, tftp, busybox]
+
+- list: xrc_tunnel_clients
+  items: [frpc, npc, chisel, ligolo-agent, ligolo-ng, rathole]
+
+- list: xrc_attack_tools
+  items: [nmap, masscan, naabu, nuclei, sqlmap, hydra, medusa, ffuf, gobuster, feroxbuster, nikto, wpscan, netexec, nxc, crackmapexec, kerbrute, msfconsole]
+
+- list: xrc_ai_agent_clis
+  items: [claude, codex, opencode, qwen, kimi, hermes]
+
+- macro: xrc_below_web_server
+  condition: >
+    (proc.pname in (xrc_web_servers) or proc.aname[2] in (xrc_web_servers) or proc.aname[3] in (xrc_web_servers)
+    or proc.pname startswith "php-fpm" or proc.aname[2] startswith "php-fpm" or proc.aname[3] startswith "php-fpm")
+
+- macro: xrc_below_ai_agent
+  condition: >
+    (proc.pname in (xrc_ai_agent_clis) or proc.aname[2] in (xrc_ai_agent_clis) or proc.aname[3] in (xrc_ai_agent_clis)
+    or proc.pcmdline contains ".claude/shell-snapshots" or proc.pcmdline contains "@anthropic-ai/claude-code"
+    or proc.pcmdline contains "@openai/codex" or proc.pcmdline contains "@qwen-code/")
+
+- rule: XRC Web service started a download tool
+  desc: >
+    The web server, its PHP or the database started curl, wget, netcat or the like. A site does not download with a
+    command: someone made it run one (command injection, a web shell) and is fetching the next tool.
+  condition: evt.type in (execve, execveat) and proc.name in (xrc_fetch_tools) and xrc_below_web_server
+  output: Download tool started below a web service | user=%user.name login=%user.loginname command=%proc.cmdline parent=%proc.pname
+  priority: WARNING
+  tags: [host, process, mitre_execution, T1105]
+
+- rule: XRC Reverse tunnel client started
+  desc: >
+    A reverse tunnel client started (frp, nps, chisel, ligolo, rathole), by its name or by the arguments a renamed
+    copy keeps. It opens a door from the inside: the server calls out, and whoever answers reaches the internal network.
+  condition: >
+    evt.type in (execve, execveat)
+    and (proc.name in (xrc_tunnel_clients)
+      or proc.cmdline contains "frpc.toml" or proc.cmdline contains "frpc.ini" or proc.cmdline contains "frpc.yaml"
+      or (proc.cmdline contains "-server=" and proc.cmdline contains "-vkey=")
+      or (proc.cmdline contains " client " and proc.cmdline contains " R:" and proc.cmdline contains "socks")
+      or (proc.cmdline contains " -connect " and proc.cmdline contains "-ignore-cert"))
+  output: Reverse tunnel client started | user=%user.name login=%user.loginname command=%proc.cmdline parent=%proc.pname
+  priority: WARNING
+  tags: [host, process, mitre_command_and_control, T1572]
+
+- rule: XRC Program posing as a kernel worker
+  desc: >
+    A program started with a command line that begins like a kernel thread's name ([kworker/…]). Kernel threads are
+    never started as programs: this one wants to look like one in the process list.
+  condition: evt.type in (execve, execveat) and proc.cmdline startswith "[kworker/"
+  output: Program posing as a kernel worker | user=%user.name login=%user.loginname command=%proc.cmdline exe=%proc.exepath parent=%proc.pname
+  priority: CRITICAL
+  tags: [host, process, mitre_defense_evasion, T1036.004]
+
+- rule: XRC Attack agent proof file written
+  desc: >
+    A file an AI attack agent writes on a server to prove that it ran a command there (DarkMoon's /tmp/.dm_proof).
+    Written, it means the command ran.
+  condition: >
+    evt.type in (open, openat, openat2) and evt.is_open_write=true and fd.typechar='f' and fd.num>=0
+    and fd.name in (/tmp/.dm_proof)
+  output: Attack agent proof file written | file=%fd.name user=%user.name login=%user.loginname command=%proc.cmdline parent=%proc.pname
+  priority: CRITICAL
+  tags: [host, filesystem, mitre_execution, T1059.004]
+
+- rule: XRC Attack implant beacon or autostart
+  desc: >
+    A command line with the marks of the implants two AI attack frameworks leave (CyberStrikeAI, NeuroSploit): the
+    X-Implant-Token header of their check-in, their cron line, their systemd unit.
+  condition: >
+    evt.type in (execve, execveat)
+    and (proc.cmdline contains "X-Implant-Token" or proc.cmdline contains "nsupdate.service"
+      or (proc.cmdline contains "@reboot" and proc.cmdline contains "sort -u | crontab -"))
+  output: Attack implant beacon or autostart | user=%user.name login=%user.loginname command=%proc.cmdline parent=%proc.pname
+  priority: CRITICAL
+  tags: [host, process, mitre_command_and_control, T1071.001]
+
+- rule: XRC Privilege enumeration script run
+  desc: >
+    A script that lists every way to become root on this server (linux-smart-enumeration, LinPEAS, linux-exploit-suggester,
+    pspy). The first thing run after getting a shell as an ordinary account.
+  condition: >
+    evt.type in (execve, execveat)
+    and (proc.cmdline contains "lse.sh" or proc.cmdline contains "linpeas" or proc.cmdline contains "linux-exploit-suggester"
+      or proc.name in (pspy, pspy32, pspy64))
+  output: Privilege enumeration script run | user=%user.name login=%user.loginname command=%proc.cmdline parent=%proc.pname
+  priority: WARNING
+  tags: [host, process, mitre_privilege_escalation, T1082]
+
+- rule: XRC Attack tool started by an AI agent
+  desc: >
+    A scanner or a password cracker (nmap, sqlmap, hydra, nuclei…) started by an AI coding agent running on this
+    server (Claude Code, Codex, opencode, Qwen Code, Kimi CLI, Hermes): the server is being used to attack, or someone
+    is testing from it.
+  condition: evt.type in (execve, execveat) and proc.name in (xrc_attack_tools) and xrc_below_ai_agent
+  output: Attack tool started by an AI agent | user=%user.name login=%user.loginname command=%proc.cmdline parent=%proc.pname
+  priority: WARNING
+  tags: [host, process, mitre_discovery, T1046]
 YAML
   # Falco creates the file 0600: created first, 0640 group adm, for the toolkit; opening it in append keeps the mode.
   install -d -m 0750 -g adm /var/log/falco
