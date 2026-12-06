@@ -138,6 +138,8 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo, Trus
             // A stranger trying passwords is brute force even with one try; a user who got in after a typo is not.
             if (sshBanned || failures.Count >= policy.FailuresBeforeLogin || (failures.Count > 0 && logins == 0)) types.Add(AttackType.SshBruteForce);
             foreach (var r in web) types.Add(WebProbeRules.TypeOf(r.Rule!));
+            // A framework names itself on every request, also on those another rule already explains (its exploits).
+            if (web.Any(r => r.AgentFramework is not null)) types.Add(AttackType.AiAgentAttack);
             foreach (var a in alerts) types.Add(AttackCatalog.FromScenario(a.Rule!));
             foreach (var a in ids) types.Add(AttackCatalog.FromIdsAlert(a));
             foreach (var a in host) types.Add(AttackCatalog.FromHostAlert(a));
@@ -319,6 +321,8 @@ public sealed class ThreatAnalyzer(IntrusionPolicy policy, IGeoLocator geo, Trus
             || types.Contains(AttackType.WebExploitAttempt) || types.Contains(AttackType.IndustrialProtocolCommand) || suspicious.Count > 0
             // Someone who writes for the AI knows an agent reads these logs, and wants it to tell a different story.
             || types.Contains(AttackType.AiPromptInjection)
+            // An AI agent with attack tools does not stop at a scan: it tries what it finds, in minutes.
+            || types.Contains(AttackType.AiAgentAttack)
             // A high-priority IDS signature on an attack: Suricata saw the exploit itself, not a symptom of it.
             || ids.Any(a => a.Priority == 1 && AttackCatalog.FromIdsAlert(a) == AttackType.NetworkExploitAttempt))
             return Severity.High;

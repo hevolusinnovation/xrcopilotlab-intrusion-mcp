@@ -858,7 +858,7 @@ guardian_egressfilter() {
     || printf '# Never blocked by the egress filter: one domain (with its subdomains) or network per line. xrc-egress allow|unallow.\n' > "$EGRESS_CONF/allow.list"
   chmod 0644 "$EGRESS_CONF/allow.list"
   [[ -f "$EGRESS_CONF/egress.env" ]] \
-    || printf '# The domain list (https). Default: HaGeZi TIF medium. The smaller one, if Unbound uses too much memory:\n# EGRESS_DOMAINS_URL=https://raw.githubusercontent.com/hagezi/dns-blocklists/main/rpz/tif.mini.txt\n' > "$EGRESS_CONF/egress.env"
+    || printf '# The domain list (https). Default: HaGeZi TIF mini (about 170 000 domains). The larger one, on a server with memory to spare\n# (it made Unbound use 1.4 GB on a 4 GB VPS):\n# EGRESS_DOMAINS_URL=https://raw.githubusercontent.com/hagezi/dns-blocklists/main/rpz/tif.medium.txt\n' > "$EGRESS_CONF/egress.env"
 
   # The block page listens on the VPN's address, which exists only once WireGuard is up: nginx (and Unbound, with
   # ip-freebind) may bind it before, instead of failing to start at boot.

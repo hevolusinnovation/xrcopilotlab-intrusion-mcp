@@ -48,7 +48,10 @@ public static partial class NginxAccessLogParser
             Detail: UntrustedText.Injection(UntrustedText.Decode(path)) is null && UntrustedText.Injection(ua) is not null
                 ? UntrustedText.Clean(ua, UntrustedText.MaxPath)
                 : null,
-            Injection: WebProbeRules.Injection(path, ua));
+            Injection: WebProbeRules.Injection(path, ua))
+        {
+            AgentFramework = AgenticFrameworks.Named(ua),
+        };
         return true;
     }
 }

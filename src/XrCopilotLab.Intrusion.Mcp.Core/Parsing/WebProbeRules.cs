@@ -6,7 +6,7 @@ namespace XrCopilotLab.Intrusion.Mcp.Core.Parsing;
 /// <summary>
 /// The patterns that make a web request an attack, in order: exploits first (they say more), then the scans for known
 /// paths, then the search for AI services (refused or missing: a site that really serves them answers its own clients),
-/// then the scanner user agents, then the status codes of a refused login and of the rate limit, then text written
+/// then the user agents of the AI attack frameworks (<see cref="AgenticFrameworks"/>) and of the scanners, then the status codes of a refused login and of the rate limit, then text written
 /// for an AI (<see cref="UntrustedText.Injection"/>). A request that matches none is ordinary traffic and is not kept.
 /// </summary>
 public static partial class WebProbeRules
@@ -20,6 +20,7 @@ public static partial class WebProbeRules
         ("phpunit-rce", AttackType.WebExploitAttempt, PhpUnit()),
         ("env-file", AttackType.WebVulnerabilityScan, EnvFile()),
         ("git-repository", AttackType.WebVulnerabilityScan, GitRepo()),
+        (AiAssistantFileRule, AttackType.AiServiceProbe, AiAssistantFile()),
         ("wordpress", AttackType.WebVulnerabilityScan, WordPress()),
         ("phpmyadmin", AttackType.WebVulnerabilityScan, PhpMyAdmin()),
         ("admin-console", AttackType.WebVulnerabilityScan, AdminConsole()),
@@ -30,6 +31,13 @@ public static partial class WebProbeRules
 
     /// <summary>A request for an AI service's path that this server refused or does not have.</summary>
     public const string AiEndpointRule = "ai-endpoint";
+
+    /// <summary>A request for a file an AI coding assistant keeps in a home folder (its credentials, its MCP
+    /// configuration), at the web root: served, it hands over the assistant's tokens and the keys of its tools.</summary>
+    public const string AiAssistantFileRule = "ai-assistant-file";
+
+    /// <summary>A request whose only sign of attack is the user agent of an AI attack framework.</summary>
+    public const string AgenticFrameworkRule = "agentic-framework";
 
     /// <summary>A request whose only sign of attack is text written for the AI that reads the logs.</summary>
     public const string PromptInjectionRule = "prompt-injection";
@@ -42,6 +50,7 @@ public static partial class WebProbeRules
             if (pattern.IsMatch(decoded)) return (rule, type);
         if (status >= 400 && AiEndpoint().IsMatch(decoded)) return (AiEndpointRule, AttackType.AiServiceProbe);
         if (userAgent is not null && Log4Shell().IsMatch(userAgent)) return ("log4shell", AttackType.WebExploitAttempt);
+        if (AgenticFrameworks.Named(userAgent) is not null) return (AgenticFrameworkRule, AttackType.AiAgentAttack);
         if (userAgent is not null && ScannerAgent().IsMatch(userAgent)) return ("scanner-agent", AttackType.WebVulnerabilityScan);
         if (status == 401) return ("auth-failure", AttackType.WebLoginBruteForce);
         if (status == 429) return ("rate-limited", AttackType.RequestFlood);
@@ -59,6 +68,7 @@ public static partial class WebProbeRules
             "auth-failure" => AttackType.WebLoginBruteForce,
             "rate-limited" => AttackType.RequestFlood,
             AiEndpointRule => AttackType.AiServiceProbe,
+            AgenticFrameworkRule => AttackType.AiAgentAttack,
             PromptInjectionRule => AttackType.AiPromptInjection,
             _ => AttackType.Other,
         };
@@ -88,6 +98,12 @@ public static partial class WebProbeRules
 
     [GeneratedRegex(@"/\.git/", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex GitRepo();
+
+    // At the web root only: deeper, the same names are ordinary files in a code browser (Gitea, GitLab). Claude Code
+    // (.claude/, .claude.json, .config/claude/), Cursor, VS Code, Codex, Gemini CLI, and a project's .mcp.json.
+    [GeneratedRegex(@"^/\.(claude/(\.credentials|settings(\.local)?|mcp)|claude|config/claude/\.credentials|cursor/mcp(_config)?|vscode/mcp|codex/auth|gemini/(oauth_creds|settings)|mcp(/config)?)\.json(\?|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AiAssistantFile();
 
     [GeneratedRegex(@"wp-login\.php|/wp-admin|xmlrpc\.php|/wp-content/|/wp-includes/", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WordPress();

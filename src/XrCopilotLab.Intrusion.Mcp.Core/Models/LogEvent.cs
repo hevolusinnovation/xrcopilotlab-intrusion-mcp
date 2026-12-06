@@ -125,6 +125,10 @@ public sealed record LogEvent(
     /// <summary>The host whose log the line comes from: a collector holds the events of several hosts.</summary>
     public string? Host { get; init; }
 
+    /// <summary>The AI attack framework a web request named itself as in its user agent
+    /// (<see cref="Parsing.AgenticFrameworks"/>): one of the toolkit's own names, never the attacker's text.</summary>
+    public string? AgentFramework { get; init; }
+
     /// <summary>A Falco alert of the kind the toolkit's own install causes (an account, the sudoers rule, a unit),
     /// raised while the installer ran (<see cref="Analysis.MaintenanceWindows"/>): shown, labelled, never an incident.</summary>
     public bool Maintenance { get; init; }
