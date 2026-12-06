@@ -146,7 +146,8 @@ else if (server.IsCollector)
 else
 {
     var logs = builder.Configuration.GetSection(LogFileOptions.SectionName).Get<LogFileOptions>() ?? new LogFileOptions();
-    builder.Services.AddSingleton<ILogSource>(sp => new FileLogSource(logs, sp.GetRequiredService<ILogger<FileLogSource>>()));
+    builder.Services.AddSingleton<ILogSource>(sp => new FileLogSource(logs, sp.GetRequiredService<ILogger<FileLogSource>>(),
+        TimeSpan.FromSeconds(Math.Clamp(logs.CacheSeconds ?? FileLogSource.DefaultCacheSeconds, 0, 300))));
     builder.Services.AddSingleton<ISourceResolver>(sp => new SingleSourceResolver(sp.GetRequiredService<ILogSource>()));
     // What install.sh recorded as root: the files it wrote and when it ran (/var/lib/xrcopilotlab-toolkit).
     ToolkitRecordFiles? records = null;
